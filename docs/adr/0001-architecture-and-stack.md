@@ -1,6 +1,6 @@
 # ADR 0001: Architecture and stack
 
-Status: accepted
+Status: accepted (LLM hosting partly superseded by ADR 0002)
 
 ## Decision
 - Modular monolith: one FastAPI process, packages with clear boundaries. No microservices.
