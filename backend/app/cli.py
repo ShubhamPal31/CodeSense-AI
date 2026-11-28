@@ -4,7 +4,8 @@
     python -m app.cli symbols <path>          list the functions/classes/methods found
     python -m app.cli index <path>            scan + parse + chunk + embed (--no-embed: skip last)
     python -m app.cli search <path> "text"    hybrid (or keyword) search over the indexed chunks
-    python -m app.cli eval <path>             recall@k / MRR of each search system on eval/golden.json
+    python -m app.cli ask <path> "question"   answer with citations (needs a configured model)
+    python -m app.cli eval <path>           recall@k / MRR of each search system on eval/golden.json
 """
 
 import argparse
@@ -34,6 +35,9 @@ from app.indexing.vector_store import VectorStore, VectorStoreError
 from app.ingestion.scanner import ScanLimitError
 from app.ingestion.service import scan_and_store
 from app.ingestion.structure import analyse_repository
+from app.llm.client import LLMConfigError, LLMError, create_llm_client
+from app.qa.render import render_answer, render_sources_given
+from app.qa.service import Answer, ask
 from app.retrieval.hybrid import hybrid_search
 from app.retrieval.lexical import lexical_search
 
@@ -72,6 +76,19 @@ def _build_parser() -> argparse.ArgumentParser:
         "--graph", type=int, default=0, metavar="N", help="Add up to N callers/callees of the top hits"
     )
     search.add_argument(
+        "--include-tests", action="store_true", help="Don't rank test files below source files"
+    )
+
+    ask_cmd = sub.add_parser("ask", help="Answer a question about an indexed repository")
+    ask_cmd.add_argument("path", help="Path to the repository root")
+    ask_cmd.add_argument("question", help="Your question, in plain words")
+    ask_cmd.add_argument(
+        "--show-sources", action="store_true", help="Print exactly what the model was shown"
+    )
+    ask_cmd.add_argument(
+        "--graph", type=int, default=3, metavar="N", help="Callers/callees to add to the sources"
+    )
+    ask_cmd.add_argument(
         "--include-tests", action="store_true", help="Don't rank test files below source files"
     )
 
@@ -243,6 +260,52 @@ def _search(session: Session, settings: Settings, repo_id: int, args: argparse.N
     return 0
 
 
+def _ask(session: Session, settings: Settings, repo_id: int, args: argparse.Namespace) -> int:
+    """Run `ask`: retrieve, ask the model, print the answer and the sources it cited."""
+    try:
+        llm = create_llm_client(settings)  # fails here, before any code leaves the machine
+    except LLMConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    store, embedder, vectors = _open_vectors(settings, repo_id)
+    if vectors is None:
+        print("(no embeddings found: keyword search only)", file=sys.stderr)
+
+    def run(use_vectors: bool) -> Answer:
+        return ask(
+            session, repo_id, args.question, llm,
+            embedder=embedder if use_vectors else None,
+            vectors=vectors if use_vectors else None,
+            max_sources=settings.qa_max_sources,
+            max_context_chars=settings.qa_max_context_chars,
+            graph=args.graph,
+            include_tests=args.include_tests,
+        )
+
+    try:
+        try:
+            answer = run(vectors is not None)
+        except (EmbeddingError, VectorStoreError) as exc:
+            # failed while embedding the question, before anything was sent to the model
+            print(f"warning: vector search failed ({exc}); using keyword search", file=sys.stderr)
+            answer = run(False)
+    except LLMError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        llm.close()
+        if embedder is not None:
+            embedder.close()
+        if store is not None:
+            store.close()
+
+    if args.show_sources and answer.sources:
+        print(render_sources_given(answer) + "\n")
+    print(render_answer(answer))
+    return 0
+
+
 def _snippet(text: str, lines: int = 3, width: int = 100) -> str:
     shown = [line.rstrip()[:width] for line in text.splitlines() if line.strip()][:lines]
     return "\n".join(f"      {line}" for line in shown)
@@ -282,11 +345,12 @@ def main(argv: list[str] | None = None) -> int:
                     print("error: nothing is indexed yet; run `index` first", file=sys.stderr)
                     return 2
                 return _eval(session, settings, repo.id, args)
-            elif args.command == "search":
+            elif args.command in ("search", "ask"):
                 if count_chunks(session, repo.id) == 0:
                     print("error: nothing is indexed yet; run `index` first", file=sys.stderr)
                     return 2
-                return _search(session, settings, repo.id, args)
+                handler = _search if args.command == "search" else _ask
+                return handler(session, settings, repo.id, args)
     except (PathSecurityError, ScanLimitError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

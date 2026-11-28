@@ -5,6 +5,34 @@ import math
 import re
 from collections.abc import Sequence
 
+from app.llm.client import Completion
+
+
+class FakeLLM:
+    """A scripted stand-in for the chat model: replies come from a list (the last one repeats).
+
+    A reply is a string, a `(text, finish_reason)` pair, or an exception to raise. Every
+    prompt it receives is recorded so tests can assert what was (not) sent.
+    """
+
+    model = "fake-llm"
+
+    def __init__(self, *replies) -> None:
+        self.replies = list(replies) or ["An answer [1]."]
+        self.calls: list[list[dict[str, str]]] = []
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+    def complete(self, messages, *, max_tokens=None, temperature=None) -> Completion:
+        self.calls.append(list(messages))
+        reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        if isinstance(reply, Exception):
+            raise reply
+        text, finish = reply if isinstance(reply, tuple) else (reply, "stop")
+        return Completion(text, "served-model", finish)
+
 
 class FakeEmbedder:
     """A deterministic stand-in for a real embedding model.

@@ -52,6 +52,30 @@ A golden set of about 25 questions about this project's own code, each with the 
 symbols a good answer must retrieve. Metrics: recall@k and MRR for vector-only, lexical-only,
 hybrid, and hybrid plus graph expansion. Retrieval changes are judged by these numbers.
 
+## Results (28 golden questions, this project's own backend, MacBook Air + real Ollama)
+Index of 643 chunks (tests included) built in about 10 s; re-index of unchanged files 0.6 s.
+
+| system | R@1 | R@3 | R@5 | R@10 | MRR |
+|---|---|---|---|---|---|
+| keyword (FTS) | 0.14 | 0.36 | 0.55 | 0.59 | 0.323 |
+| keyword + symbol | 0.27 | 0.59 | 0.62 | 0.66 | 0.466 |
+| vector | 0.34 | 0.64 | 0.68 | 0.80 | 0.536 |
+| hybrid | 0.39 | 0.61 | 0.71 | 0.71 | 0.553 |
+| hybrid + graph (3) | 0.39 | 0.61 | 0.71 | 0.77 | 0.557 |
+
+What the evaluation changed:
+- The first hybrid (MRR 0.335) was worse than vector alone. Plain English words matched
+  symbols that happen to share the name (test fixtures called `repo`, `vectors`). Fixes:
+  symbol-name matching only for identifier-shaped words (`verify_token`, `verifyToken`,
+  backticked words; dunders such as `__init__` skipped), and test files keep half their
+  score unless `--include-tests` is given.
+- Graph expansion hurt with keyword-only search but helps once vectors are present (+0.06 R@10).
+- Caveats: one question is worth 0.036 of recall, so differences of a few points are noise,
+  and the fixes above were chosen by looking at this same set, so true accuracy on new
+  questions is likely lower. About 9 questions fail in every system; some are retrieval
+  weaknesses, others probably too-narrow golden answers (not yet reviewed).
+- Not done: a minimum-similarity cutoff for vector results, rank weights in the merge.
+
 ## Constraints
 - The Windows development machine cannot run local models. Embedding code is tested with a
   fake embedder and a mocked Ollama client; embedding *quality* is judged on the MacBook.

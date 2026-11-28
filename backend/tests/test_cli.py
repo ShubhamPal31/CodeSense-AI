@@ -1,8 +1,9 @@
 import pytest
-from fakes import FakeEmbedder
+from fakes import FakeEmbedder, FakeLLM
 
 from app.cli import main
 from app.indexing.embeddings import OllamaUnavailableError
+from app.llm.client import LLMAuthError, LLMConfigError, LLMRateLimitedError
 
 
 @pytest.fixture(autouse=True)
@@ -16,6 +17,14 @@ def fake_embedder(monkeypatch):
     embedder = FakeEmbedder()
     monkeypatch.setattr("app.cli.create_embedder", lambda settings: embedder)
     return embedder
+
+
+@pytest.fixture(autouse=True)
+def fake_llm(monkeypatch):
+    """No test may talk to a real model provider. Tests change `fake_llm.replies` as needed."""
+    llm = FakeLLM()
+    monkeypatch.setattr("app.cli.create_llm_client", lambda settings: llm)
+    return llm
 
 
 @pytest.fixture
@@ -190,4 +199,139 @@ def test_search_before_indexing_is_an_error(repo, capsys) -> None:
     main(["scan", str(repo)])  # scanned, but no chunks yet
     capsys.readouterr()
     assert main(["search", str(repo), "anything"]) == 2
+    assert "run `index` first" in capsys.readouterr().err
+
+
+# --- ask ----------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def auth_repo(tmp_path):
+    root = tmp_path / "auth_repo"
+    root.mkdir()
+    (root / "auth.py").write_bytes(
+        b"def login(user):\n    pass\n\ndef verify_token(token):\n    return decode(token)\n"
+    )
+    return root
+
+
+def test_ask_prints_the_answer_and_the_sources_it_cited(auth_repo, capsys, fake_llm) -> None:
+    fake_llm.replies = ["Tokens are checked in verify_token [1]."]
+    main(["index", str(auth_repo)])
+    capsys.readouterr()
+
+    assert main(["ask", str(auth_repo), "where is the token verified?"]) == 0
+    out = capsys.readouterr().out
+    assert "Tokens are checked in verify_token [1]." in out
+    assert "Sources cited:" in out and "auth.py:" in out and "auth.verify_token (function)" in out
+    assert "warning" not in out
+    assert fake_llm.closed
+    assert "def verify_token(token):" in fake_llm.calls[0][1]["content"]
+
+
+def test_show_sources_prints_what_the_model_was_given(auth_repo, capsys, fake_llm) -> None:
+    fake_llm.replies = ["See [1]."]
+    main(["index", str(auth_repo)])
+    capsys.readouterr()
+    assert main(["ask", str(auth_repo), "token verified login", "--show-sources"]) == 0
+    out = capsys.readouterr().out
+    assert out.index("Sources given to the model") < out.index("See [1].")
+    assert "not cited" in out and "def login(user):" in out  # an offered source it did not cite
+
+
+def test_ask_warns_when_the_answer_cites_nothing(auth_repo, capsys, fake_llm) -> None:
+    fake_llm.replies = ["It probably works somehow."]
+    main(["index", str(auth_repo)])
+    capsys.readouterr()
+    assert main(["ask", str(auth_repo), "token verified"]) == 0
+    out = capsys.readouterr().out
+    assert "warning: the answer cites no sources" in out and "Sources cited" not in out
+
+
+def test_ask_warns_about_invented_citations_and_removes_them(auth_repo, capsys, fake_llm) -> None:
+    fake_llm.replies = ["Verified here [1] [77]."]
+    main(["index", str(auth_repo)])
+    capsys.readouterr()
+    main(["ask", str(auth_repo), "token verified"])
+    out = capsys.readouterr().out
+    assert "[77]" in out.split("warning")[1] and out.startswith("Verified here [1].")
+    assert "[77]" not in out.split("warning")[0]
+
+
+def test_ask_warns_about_a_cut_off_answer(auth_repo, capsys, fake_llm) -> None:
+    fake_llm.replies = [("Starts well [1]", "length")]
+    main(["index", str(auth_repo)])
+    capsys.readouterr()
+    main(["ask", str(auth_repo), "token verified"])
+    assert "cut off" in capsys.readouterr().out
+
+
+def test_ask_without_a_match_does_not_call_the_model(auth_repo, capsys, fake_llm) -> None:
+    main(["index", str(auth_repo), "--no-embed"])  # keyword search only: "zebra" matches nothing
+    capsys.readouterr()
+    assert main(["ask", str(auth_repo), "zebra giraffe"]) == 0
+    captured = capsys.readouterr()
+    assert "could not find anything" in captured.out and "warning" not in captured.out
+    assert fake_llm.calls == []
+
+
+def test_ask_works_with_keyword_search_only_and_says_so(auth_repo, capsys, fake_llm) -> None:
+    main(["index", str(auth_repo), "--no-embed"])
+    capsys.readouterr()
+    assert main(["ask", str(auth_repo), "token verified"]) == 0
+    captured = capsys.readouterr()
+    assert "keyword search only" in captured.err and "Sources cited:" in captured.out
+
+
+def test_ask_falls_back_to_keywords_if_the_question_cannot_be_embedded(
+    auth_repo, capsys, fake_llm, monkeypatch
+) -> None:
+    main(["index", str(auth_repo)])
+    capsys.readouterr()
+
+    class Down(FakeEmbedder):
+        def embed_query(self, text):
+            raise OllamaUnavailableError("connection refused")
+
+    monkeypatch.setattr("app.cli.create_embedder", lambda settings: Down())
+    assert main(["ask", str(auth_repo), "token verified"]) == 0
+    captured = capsys.readouterr()
+    assert "vector search failed" in captured.err and "connection refused" in captured.err
+    assert "Sources cited:" in captured.out and len(fake_llm.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("error", "fragment"),
+    [
+        (LLMAuthError("The provider rejected the credentials (401)."), "rejected the credentials"),
+        (LLMRateLimitedError("Rate limited; it asks to wait 3600 s."), "3600"),
+    ],
+)
+def test_model_problems_are_one_line_errors_not_stack_traces(
+    auth_repo, capsys, fake_llm, error, fragment
+) -> None:
+    fake_llm.replies = [error]
+    main(["index", str(auth_repo)])
+    capsys.readouterr()
+    assert main(["ask", str(auth_repo), "token verified"]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error:") and fragment in err and "Traceback" not in err
+
+
+def test_a_missing_api_key_stops_before_any_search_or_request(auth_repo, capsys, monkeypatch) -> None:
+    main(["index", str(auth_repo)])
+    capsys.readouterr()
+
+    def no_key(settings):
+        raise LLMConfigError("No API key for api.groq.com. Set CODESENSE_LLM_API_KEY.")
+
+    monkeypatch.setattr("app.cli.create_llm_client", no_key)
+    assert main(["ask", str(auth_repo), "token verified"]) == 2
+    assert "CODESENSE_LLM_API_KEY" in capsys.readouterr().err
+
+
+def test_ask_before_indexing_is_an_error(auth_repo, capsys) -> None:
+    main(["scan", str(auth_repo)])
+    capsys.readouterr()
+    assert main(["ask", str(auth_repo), "anything"]) == 2
     assert "run `index` first" in capsys.readouterr().err

@@ -1,0 +1,203 @@
+import pytest
+from fakes import FakeEmbedder, FakeLLM
+
+from app.db.session import create_db_engine, init_db, make_session_factory
+from app.indexing.embedding_service import embed_repository
+from app.indexing.service import index_repository
+from app.indexing.vector_store import VectorStore
+from app.ingestion.service import scan_and_store
+from app.ingestion.structure import analyse_repository
+from app.llm.client import (
+    LLMAuthError,
+    LLMContextTooLongError,
+    LLMRateLimitedError,
+)
+from app.qa.prompt import Source
+from app.qa.service import NOTHING_FOUND, ask, link_citations
+
+
+def src(number: int, path: str = "a.py") -> Source:
+    return Source(number, number * 10, path, 1, 5, f"mod.f{number}", "function", "code")
+
+
+# --- citation checking (no database, no model) --------------------------------------------
+
+
+def test_valid_citations_are_kept_in_order_of_first_appearance() -> None:
+    text, cited, invalid = link_citations("B is used [2], then A [1][2].", [src(1), src(2)])
+    assert text == "B is used [2], then A [1][2]."
+    assert cited == [2, 1] and invalid == []
+
+
+def test_numbers_that_were_never_offered_are_removed_and_reported() -> None:
+    text, cited, invalid = link_citations("It works [1] [9]. Also [9] here.", [src(1), src(2)])
+    assert text == "It works [1]. Also here."  # each bad marker goes, with the space before it
+    assert (cited, invalid) == ([1], [9])
+
+
+def test_groups_keep_only_their_valid_numbers() -> None:
+    text, cited, invalid = link_citations("See [1, 9, 2] and [8, 7].", [src(1), src(2)])
+    assert text == "See [1, 2] and."
+    assert (cited, invalid) == ([1, 2], [9, 8, 7])
+
+
+def test_numbers_inside_code_are_not_citations() -> None:
+    original = "Use `items[1]` or\n```python\nx = data[2]\n```\nthen see [1]."
+    text, cited, invalid = link_citations(original, [src(1), src(2)])
+    assert text == original and cited == [1] and invalid == []
+
+
+def test_indexing_in_prose_is_not_a_citation() -> None:
+    text, cited, invalid = link_citations("The value of arr[1] and f(x)[2] matter.", [src(1)])
+    assert text.count("[") == 2 and cited == [] and invalid == []
+
+
+def test_text_without_markers_is_unchanged() -> None:
+    assert link_citations("No sources cited.", [src(1)]) == ("No sources cited.", [], [])
+
+
+def test_ranges_and_words_in_brackets_are_left_alone() -> None:
+    text, cited, invalid = link_citations("See [1-3] and [note] and [].", [src(1)])
+    assert text == "See [1-3] and [note] and []." and cited == [] and invalid == []
+
+
+# --- the full flow ------------------------------------------------------------------------
+
+SHOP = {
+    "shop/auth.py": (
+        "def verify_token(token):\n"
+        "    return decode_token(token)\n"
+        "\n"
+        "def decode_token(token):\n"
+        "    return token.strip()\n"
+    ),
+    "shop/cart.py": "def add_item(cart, item):\n    cart.append(item)\n",
+}
+
+
+@pytest.fixture
+def session():
+    engine = create_db_engine("sqlite:///:memory:")
+    init_db(engine)
+    with make_session_factory(engine)() as s:
+        yield s
+
+
+@pytest.fixture
+def repo_id(session, tmp_path):
+    root = tmp_path / "shop"
+    for rel, content in SHOP.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(content.encode())
+    rid = scan_and_store(session, root).repo_id
+    analyse_repository(session, rid)
+    index_repository(session, rid)
+    return rid
+
+
+def test_answer_cites_real_locations(session, repo_id) -> None:
+    llm = FakeLLM("`verify_token` delegates to decode_token [1][2].")
+    answer = ask(session, repo_id, "How is a token verified?", llm)
+
+    assert answer.text == "`verify_token` delegates to decode_token [1][2]."
+    assert answer.model == "served-model" and not answer.truncated and not answer.no_context
+    assert answer.has_citations and answer.invalid_citations == []
+    first = answer.citations[0]
+    assert first.number == 1
+    assert first.citation.startswith("shop/auth.py:") and first.label.startswith("shop.auth.")
+    assert [s.number for s in answer.sources] == list(range(1, len(answer.sources) + 1))
+
+
+def test_the_prompt_holds_the_question_and_the_retrieved_code(session, repo_id) -> None:
+    llm = FakeLLM("ok [1]")
+    ask(session, repo_id, "How is a token verified?", llm)
+    (messages,) = llm.calls
+    user = messages[1]["content"]
+    assert "def verify_token(token):" in user and 'path="shop/auth.py"' in user
+    assert user.rstrip().endswith("Question: How is a token verified?")
+
+
+def test_invented_citations_never_reach_the_user(session, repo_id) -> None:
+    llm = FakeLLM("It validates input [1] and logs the user in [42].")
+    answer = ask(session, repo_id, "token verify", llm)
+    assert "[42]" not in answer.text and "[1]" in answer.text
+    assert answer.invalid_citations == [42]
+
+
+def test_an_answer_with_no_citations_is_flagged(session, repo_id) -> None:
+    answer = ask(session, repo_id, "token verify", FakeLLM("The sources do not say."))
+    assert not answer.has_citations and answer.citations == []
+
+
+def test_a_cut_off_answer_is_flagged(session, repo_id) -> None:
+    answer = ask(session, repo_id, "token verify", FakeLLM(("Partial answer [1]", "length")))
+    assert answer.truncated is True
+
+
+def test_nothing_retrieved_means_the_model_is_not_called(session, repo_id) -> None:
+    llm = FakeLLM("should not be used")
+    answer = ask(session, repo_id, "zebra giraffe", llm)  # keyword search only: no match
+    assert answer.no_context and answer.text == NOTHING_FOUND
+    assert answer.sources == [] and llm.calls == []
+
+
+def test_empty_question_is_rejected_before_anything_happens(session, repo_id) -> None:
+    llm = FakeLLM("x")
+    with pytest.raises(ValueError, match="empty"):
+        ask(session, repo_id, "   ", llm)
+    assert llm.calls == []
+
+
+def test_a_too_large_prompt_is_retried_once_with_less_context(session, repo_id) -> None:
+    llm = FakeLLM(LLMContextTooLongError("too big"), "Shorter works [1].")
+    question = "token verify decode add item cart"
+    answer = ask(session, repo_id, question, llm, max_sources=8, max_context_chars=6000, graph=0)
+    first, second = (call[1]["content"].count("<source ") for call in llm.calls)
+    assert first > 2 and second == first // 2  # the retry offers half as many sources
+    assert answer.text == "Shorter works [1]."
+    assert len(answer.sources) == second
+
+
+def test_a_single_oversized_source_is_halved_on_retry(session, repo_id) -> None:
+    llm = FakeLLM(LLMContextTooLongError("too big"), "ok [1]")
+    ask(session, repo_id, "verify_token", llm, max_sources=1, graph=0)
+    first, second = (len(call[1]["content"]) for call in llm.calls)
+    assert second < first
+
+
+def test_if_the_smaller_prompt_also_fails_the_error_propagates(session, repo_id) -> None:
+    llm = FakeLLM(LLMContextTooLongError("too big"))
+    with pytest.raises(LLMContextTooLongError):
+        ask(session, repo_id, "token verify", llm)
+    assert len(llm.calls) == 2
+
+
+@pytest.mark.parametrize("error", [LLMAuthError("bad key"), LLMRateLimitedError("slow down")])
+def test_other_model_errors_are_not_swallowed(session, repo_id, error) -> None:
+    with pytest.raises(type(error)):
+        ask(session, repo_id, "token verify", FakeLLM(error))
+
+
+def test_call_graph_neighbours_count_inside_the_source_limit(session, repo_id) -> None:
+    llm = FakeLLM("ok [1]")
+    answer = ask(session, repo_id, "verify_token", llm, max_sources=3, graph=2)
+    labels = [s.label for s in answer.sources]
+    assert len(labels) <= 3
+    assert "shop.auth.verify_token" in labels and "shop.auth.decode_token" in labels  # a callee
+
+
+def test_vector_search_is_used_when_embeddings_are_given(session, repo_id, tmp_path) -> None:
+    embedder = FakeEmbedder()
+    store = VectorStore(tmp_path / "chroma")
+    try:
+        embed_repository(session, repo_id, embedder, store)
+        vectors, _ = store.open_repository(repo_id, embedder.model)
+        answer = ask(
+            session, repo_id, "append an item to the shopping cart", FakeLLM("ok [1]"),
+            embedder=embedder, vectors=vectors, graph=0,
+        )
+    finally:
+        store.close()
+    assert embedder.query_calls == ["append an item to the shopping cart"]
+    assert any(s.label == "shop.cart.add_item" for s in answer.sources)
