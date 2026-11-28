@@ -2,6 +2,7 @@ from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings
+from app.db.fts import init_fts
 from app.db.models import Base
 
 
@@ -22,6 +23,7 @@ def engine_from_settings(settings: Settings) -> Engine:
 
 def init_db(engine: Engine) -> None:
     Base.metadata.create_all(engine)
+    init_fts(engine)
 
 
 def make_session_factory(engine: Engine) -> sessionmaker[Session]:

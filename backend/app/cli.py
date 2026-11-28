@@ -1,20 +1,43 @@
 """Command line entry point.
 
-    python -m app.cli scan <path>      scan a repo, then parse its Python files
-    python -m app.cli symbols <path>   list the functions/classes/methods found
+    python -m app.cli scan <path>             scan a repo, then parse its Python files
+    python -m app.cli symbols <path>          list the functions/classes/methods found
+    python -m app.cli index <path>            scan + parse + chunk + embed (--no-embed: skip last)
+    python -m app.cli search <path> "text"    hybrid (or keyword) search over the indexed chunks
+    python -m app.cli eval <path>             recall@k / MRR of each search system on eval/golden.json
 """
 
 import argparse
 import sys
+from pathlib import Path
 
-from app.analysis.queries import find_repository, list_symbols
-from app.config import get_settings
+from sqlalchemy.orm import Session
+
+from app.analysis.queries import count_chunks, find_repository, list_symbols
+from app.config import Settings, get_settings
 from app.core.logging import setup_logging
 from app.core.paths import PathSecurityError, resolve_repo_root
 from app.db.session import engine_from_settings, init_db, make_session_factory
+from app.evaluation.harness import (
+    DEFAULT_KS,
+    GoldenSetError,
+    evaluate_system,
+    format_misses,
+    format_report,
+    load_golden,
+    unknown_expected,
+)
+from app.indexing.embedding_service import embed_repository
+from app.indexing.embeddings import EmbeddingError, create_embedder
+from app.indexing.service import index_repository
+from app.indexing.vector_store import VectorStore, VectorStoreError
 from app.ingestion.scanner import ScanLimitError
 from app.ingestion.service import scan_and_store
 from app.ingestion.structure import analyse_repository
+from app.retrieval.hybrid import hybrid_search
+from app.retrieval.lexical import lexical_search
+
+DEFAULT_GOLDEN = Path(__file__).resolve().parents[2] / "eval" / "golden.json"
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -28,7 +51,194 @@ def _build_parser() -> argparse.ArgumentParser:
     symbols.add_argument("path", help="Path to the repository root")
     symbols.add_argument("--file", dest="file", help="Only files whose path contains this text")
     symbols.add_argument("--limit", type=int, default=200, help="Maximum rows (default 200)")
+
+    index = sub.add_parser("index", help="Scan, analyse and chunk a repository for searching")
+    index.add_argument("path", help="Path to the repository root")
+    index.add_argument(
+        "--no-embed", action="store_true", help="Keyword index only: skip the embedding step"
+    )
+
+    search = sub.add_parser("search", help="Search an indexed repository")
+    search.add_argument("path", help="Path to the repository root")
+    search.add_argument("question", help="What to look for, in plain words")
+    search.add_argument("--limit", type=int, default=10, help="Maximum results (default 10)")
+    search.add_argument(
+        "--mode",
+        choices=["auto", "hybrid", "lexical", "vector"],
+        default="auto",
+        help="auto = hybrid when embeddings exist, else keyword (default)",
+    )
+    search.add_argument(
+        "--graph", type=int, default=0, metavar="N", help="Add up to N callers/callees of the top hits"
+    )
+
+    ev = sub.add_parser("eval", help="Measure search quality on a golden question set")
+    ev.add_argument("path", help="Path to the (already indexed) repository root")
+    ev.add_argument("--golden", default=str(DEFAULT_GOLDEN), help="Golden questions JSON file")
+    ev.add_argument("--k", type=int, nargs="+", default=list(DEFAULT_KS), help="Cut-offs for recall@k")
+    ev.add_argument("--graph", type=int, default=3, metavar="N", help="Graph neighbours to try (0 = off)")
+    ev.add_argument(
+        "--misses", type=int, default=0, metavar="K", help="List questions not fully found in the top K"
+    )
     return parser
+
+
+def _embed(session: Session, settings: Settings, repo_id: int) -> int:
+    """The embedding step of `index`. The keyword index is complete before this runs, so a
+    failure here (Ollama down, model not pulled) leaves `search` fully usable."""
+    embedder = create_embedder(settings)
+    store = VectorStore(settings.data_dir / "chroma")
+
+    def progress(done: int, total: int) -> None:
+        if done % 10 == 0 or done == total:
+            print(f"  embedded {done}/{total} files", flush=True)
+
+    try:
+        print(f"Embeddings: {embed_repository(session, repo_id, embedder, store, progress=progress)}")
+    except (EmbeddingError, VectorStoreError) as exc:
+        print(
+            f"error: embedding failed: {exc}\n"
+            "The keyword index is ready and `search` works. Fix the problem and run `index` "
+            "again (finished files are kept), or pass --no-embed.",
+            file=sys.stderr,
+        )
+        return 2
+    finally:
+        embedder.close()
+        store.close()
+    return 0
+
+
+def _open_vectors(settings: Settings, repo_id: int):
+    """(store, embedder, vectors) for read-only use; all None when there are no embeddings.
+
+    The embedder is returned too because queries must be embedded with the same model. The
+    caller closes the store and embedder when they are not None.
+    """
+    chroma_dir = settings.data_dir / "chroma"
+    if not chroma_dir.exists():  # don't create an empty vector database just to look
+        return None, None, None
+    store = VectorStore(chroma_dir)
+    embedder = create_embedder(settings)  # makes no network call until used
+    vectors = store.find_repository(repo_id, embedder.model)
+    if vectors is not None and vectors.count() == 0:
+        vectors = None
+    return store, embedder, vectors
+
+
+def _eval(session: Session, settings: Settings, repo_id: int, args: argparse.Namespace) -> int:
+    """Run the golden questions against each search system and print recall@k and MRR."""
+    try:
+        questions = load_golden(Path(args.golden))
+        unknown = unknown_expected(session, repo_id, questions)
+    except GoldenSetError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if unknown:
+        print(
+            "error: the golden set names chunks that are not in this index (wrong repository "
+            "root, or the code changed):\n  " + "\n  ".join(unknown),
+            file=sys.stderr,
+        )
+        return 2
+
+    ks = sorted(set(args.k))
+    depth = max(ks)
+    graph = min(args.graph, depth - 1)
+    store, embedder, vectors = _open_vectors(settings, repo_id)
+
+    def lexical(q: str, n: int):
+        return lexical_search(session, repo_id, q, limit=n)
+
+    def hybrid(mode: str, extra: int = 0):
+        # graph neighbours are part of the `depth` results, not on top of them: that makes
+        # "hybrid+graph" a fair trade of a few fused results for call-graph neighbours
+        def run(q: str, n: int):
+            found = hybrid_search(
+                session, repo_id, q, mode=mode, embedder=embedder, vectors=vectors,
+                limit=n - extra, graph=extra,
+            )
+            return [h.hit for h in found]
+
+        return run
+
+    systems = {"keyword (FTS)": lexical, "keyword+symbol": hybrid("lexical")}
+    if vectors is not None:
+        systems["vector"] = hybrid("vector")
+        systems["hybrid"] = hybrid("hybrid")
+        if graph > 0:
+            systems[f"hybrid+graph({graph})"] = hybrid("hybrid", graph)
+    elif graph > 0:
+        systems[f"keyword+symbol+graph({graph})"] = hybrid("lexical", graph)
+
+    try:
+        reports = [evaluate_system(name, fn, questions, ks=ks) for name, fn in systems.items()]
+    except (EmbeddingError, VectorStoreError) as exc:
+        print(f"error: vector search failed: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        if embedder is not None:
+            embedder.close()
+        if store is not None:
+            store.close()
+
+    print(format_report(reports, ks, len(questions)))
+    if vectors is None:
+        print("\n(no embeddings for this repository: vector and hybrid systems skipped)")
+    if args.misses:
+        for report in reports:
+            print("\n" + format_misses(report, args.misses))
+    return 0
+
+
+def _search(session: Session, settings: Settings, repo_id: int, args: argparse.Namespace) -> int:
+    """Run `search`. Embeddings are optional: `auto` falls back to keyword search."""
+    mode = args.mode
+    embedder = store = vectors = None
+    if mode != "lexical":
+        store, embedder, vectors = _open_vectors(settings, repo_id)
+    try:
+        if vectors is None:
+            if mode in ("hybrid", "vector"):
+                print(
+                    "error: no embeddings for this repository and model; run `index` "
+                    "(Ollama must be running) or use --mode lexical",
+                    file=sys.stderr,
+                )
+                return 2
+            mode = "lexical"
+            if args.mode == "auto":
+                print("(no embeddings found: keyword search only)", file=sys.stderr)
+        elif mode == "auto":
+            mode = "hybrid"
+        try:
+            hits = hybrid_search(
+                session, repo_id, args.question, mode=mode, embedder=embedder,
+                vectors=vectors, limit=args.limit, graph=args.graph,
+            )
+        except (EmbeddingError, VectorStoreError) as exc:
+            print(f"error: vector search failed: {exc}\nTry --mode lexical.", file=sys.stderr)
+            return 2
+    finally:
+        if embedder is not None:
+            embedder.close()
+        if store is not None:
+            store.close()
+
+    if not hits:
+        print("No matches.")
+    for rank, h in enumerate(hits, 1):
+        print(
+            f"{rank:2d}. {h.hit.path}:{h.hit.start_line}-{h.hit.end_line}  "
+            f"{h.hit.kind}  {h.hit.label}  [{'+'.join(h.sources)}]"
+        )
+        print(_snippet(h.hit.text))
+    return 0
+
+
+def _snippet(text: str, lines: int = 3, width: int = 100) -> str:
+    shown = [line.rstrip()[:width] for line in text.splitlines() if line.strip()][:lines]
+    return "\n".join(f"      {line}" for line in shown)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -41,18 +251,35 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         with make_session_factory(engine)() as session:
-            if args.command == "scan":
+            if args.command in ("scan", "index"):
                 scan = scan_and_store(session, args.path)
                 print(f"Repository #{scan.repo_id} files: {scan}")
                 print(f"Analysis: {analyse_repository(session, scan.repo_id)}")
-            elif args.command == "symbols":
-                root = resolve_repo_root(args.path)
-                repo = find_repository(session, str(root))
-                if repo is None:
-                    print(f"error: {root} has not been scanned; run `scan` first", file=sys.stderr)
-                    return 2
+                if args.command == "index":
+                    print(f"Index: {index_repository(session, scan.repo_id)}")
+                    if not args.no_embed:
+                        return _embed(session, settings, scan.repo_id)
+                return 0
+
+            root = resolve_repo_root(args.path)
+            repo = find_repository(session, str(root))
+            if repo is None:
+                print(f"error: {root} has not been scanned; run `index` first", file=sys.stderr)
+                return 2
+
+            if args.command == "symbols":
                 for s in list_symbols(session, repo.id, path_contains=args.file, limit=args.limit):
                     print(f"{s.path}:{s.start_line}-{s.end_line}  {s.kind:<8} {s.qualified_name}")
+            elif args.command == "eval":
+                if count_chunks(session, repo.id) == 0:
+                    print("error: nothing is indexed yet; run `index` first", file=sys.stderr)
+                    return 2
+                return _eval(session, settings, repo.id, args)
+            elif args.command == "search":
+                if count_chunks(session, repo.id) == 0:
+                    print("error: nothing is indexed yet; run `index` first", file=sys.stderr)
+                    return 2
+                return _search(session, settings, repo.id, args)
     except (PathSecurityError, ScanLimitError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

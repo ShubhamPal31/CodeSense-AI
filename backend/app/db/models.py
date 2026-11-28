@@ -44,6 +44,10 @@ class File(Base):
     # "v<analysis version>:<content hash>" of what was last parsed into symbols/imports/
     # references. A file needs (re)parsing whenever this differs from the current key.
     parsed_hash: Mapped[str | None] = mapped_column(String(80), default=None)
+    # Same idea for chunking ("c<chunker version>:<content hash>") and for embedding
+    # ("<embedding model>:<chunk key>"): a file is redone only when its key changes.
+    chunked_hash: Mapped[str | None] = mapped_column(String(80), default=None)
+    embedded_key: Mapped[str | None] = mapped_column(String(200), default=None)
     indexed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     repository: Mapped[Repository] = relationship(back_populates="files")
@@ -62,6 +66,9 @@ class File(Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
         foreign_keys="Reference.file_id",
+    )
+    chunks: Mapped[list["Chunk"]] = relationship(
+        back_populates="file", cascade="all, delete-orphan", passive_deletes=True
     )
 
 
@@ -130,3 +137,29 @@ class Reference(Base):
     # confidence: high | medium | low | unresolved (see parsing/resolver.py; Python is dynamic)
 
     file: Mapped[File] = relationship(back_populates="references", foreign_keys=[file_id])
+
+
+class Chunk(Base):
+    """A retrievable piece of a file: one function/method/class, a part of a long one,
+    a file's module-level overview, or a section of a document.
+
+    The text is stored here so search results always match the line numbers we cite, even if
+    the file on disk has changed since. `chunks_fts` (see db/fts.py) indexes this table.
+    """
+
+    __tablename__ = "chunks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    file_id: Mapped[int] = mapped_column(ForeignKey("files.id", ondelete="CASCADE"), index=True)
+    symbol_id: Mapped[int | None] = mapped_column(
+        ForeignKey("symbols.id", ondelete="SET NULL"), default=None, index=True
+    )
+    path: Mapped[str] = mapped_column(String(1024))  # copy of the file path, for search results
+    kind: Mapped[str] = mapped_column(String(16))  # function | method | class | part | module | doc
+    label: Mapped[str] = mapped_column(String(1024))  # qualified symbol name, or a section title
+    start_line: Mapped[int] = mapped_column(Integer)  # 1-based, inclusive
+    end_line: Mapped[int] = mapped_column(Integer)
+    text: Mapped[str] = mapped_column(Text)
+    text_hash: Mapped[str] = mapped_column(String(64))  # SHA-256 of text
+
+    file: Mapped[File] = relationship(back_populates="chunks")

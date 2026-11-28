@@ -33,7 +33,7 @@ logger = logging.getLogger(__name__)
 ANALYSIS_VERSION = 2
 
 
-def _parse_key(content_hash: str) -> str:
+def parse_key(content_hash: str) -> str:
     return f"v{ANALYSIS_VERSION}:{content_hash}"
 
 
@@ -108,7 +108,7 @@ def _store_file(session: Session, file: File, data: bytes) -> None:
         )
         for r in refs
     )
-    file.parsed_hash = _parse_key(hashlib.sha256(data).hexdigest())
+    file.parsed_hash = parse_key(hashlib.sha256(data).hexdigest())
 
 
 def _parse_changed_files(session: Session, repo: Repository) -> tuple[int, int, int]:
@@ -118,7 +118,7 @@ def _parse_changed_files(session: Session, repo: Repository) -> tuple[int, int, 
     ).all()
     parsed = unchanged = failed = 0
     for file in files:
-        if file.parsed_hash == _parse_key(file.content_hash):
+        if file.parsed_hash == parse_key(file.content_hash):
             unchanged += 1
             continue
         try:

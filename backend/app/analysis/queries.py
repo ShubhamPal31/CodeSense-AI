@@ -2,10 +2,10 @@
 
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.db.models import File, Repository, Symbol
+from app.db.models import Chunk, File, Repository, Symbol
 
 
 @dataclass(frozen=True)
@@ -20,6 +20,18 @@ class SymbolRow:
 
 def find_repository(session: Session, root_path: str) -> Repository | None:
     return session.scalar(select(Repository).where(Repository.root_path == root_path))
+
+
+def count_chunks(session: Session, repo_id: int) -> int:
+    return (
+        session.scalar(
+            select(func.count())
+            .select_from(Chunk)
+            .join(File, Chunk.file_id == File.id)
+            .where(File.repo_id == repo_id)
+        )
+        or 0
+    )
 
 
 def list_symbols(

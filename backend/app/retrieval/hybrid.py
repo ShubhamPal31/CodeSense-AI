@@ -1,0 +1,214 @@
+"""Hybrid retrieval: vector + keyword + symbol-name search, merged with Reciprocal Rank Fusion.
+
+Each search returns its own ranked list of chunks. RRF scores a chunk by summing
+1 / (K + rank) over the lists it appears in, so it needs no score tuning (BM25 scores and
+cosine similarities live on different scales and can't be added directly). A chunk that
+several searches agree on rises to the top.
+
+Optionally the best results are expanded one step along the call graph (callers and callees
+resolved with high/medium confidence). Those extra chunks are appended after the fused
+results and marked "graph", so an evaluation can tell whether they help.
+"""
+
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Literal, Protocol
+
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session
+
+from app.db.models import Chunk, File, Reference, Symbol
+from app.indexing.vector_store import RepoVectors
+from app.retrieval.lexical import _STOPWORDS, SearchHit, lexical_search
+
+RRF_K = 60  # the constant from the original RRF paper; larger flattens rank differences
+_POOL_FACTOR = 3  # each search contributes this many times `limit` candidates
+_MIN_POOL = 30
+_GRAPH_SEEDS = 5  # how many top results are expanded
+_TRUSTED = ("high", "medium")  # reference confidence worth following
+
+Mode = Literal["hybrid", "lexical", "vector"]
+
+
+class QueryEmbedder(Protocol):
+    def embed_query(self, text: str) -> list[float]: ...
+
+
+@dataclass(frozen=True)
+class HybridHit:
+    hit: SearchHit
+    score: float  # RRF score (0 for graph neighbours)
+    sources: tuple[str, ...]  # which searches found it: vector, lexical, symbol, graph
+
+
+def reciprocal_rank_fusion(
+    rankings: dict[str, Sequence[int]], *, k: int = RRF_K
+) -> list[tuple[int, float, tuple[str, ...]]]:
+    """Merge best-first lists of ids. Returns (id, score, sources), best first.
+
+    Ties are broken by the order the searches were given, then by id, so results are stable.
+    """
+    scores: dict[int, float] = {}
+    sources: dict[int, list[str]] = {}
+    for name, ids in rankings.items():
+        for rank, chunk_id in enumerate(ids, 1):
+            scores[chunk_id] = scores.get(chunk_id, 0.0) + 1.0 / (k + rank)
+            sources.setdefault(chunk_id, []).append(name)
+    order = sorted(scores, key=lambda i: (-scores[i], i))
+    return [(i, scores[i], tuple(sources[i])) for i in order]
+
+
+def _load_hits(
+    session: Session, repo_id: int, scored: dict[int, float]
+) -> dict[int, SearchHit]:
+    """SearchHit objects for chunk ids that exist in this repository (stale ids vanish)."""
+    if not scored:
+        return {}
+    rows = session.execute(
+        select(
+            Chunk.id, Chunk.path, Chunk.kind, Chunk.label, Chunk.start_line, Chunk.end_line,
+            Chunk.text, Chunk.symbol_id,
+        )
+        .join(File, Chunk.file_id == File.id)
+        .where(File.repo_id == repo_id, Chunk.id.in_(list(scored)))
+    )
+    return {row[0]: SearchHit(*row, score=scored[row[0]]) for row in rows}
+
+
+def vector_search(
+    session: Session,
+    repo_id: int,
+    question: str,
+    embedder: QueryEmbedder,
+    vectors: RepoVectors,
+    *,
+    limit: int = 10,
+) -> list[SearchHit]:
+    """Chunks whose meaning is closest to the question (score = cosine similarity)."""
+    found = vectors.query(embedder.embed_query(question), limit)
+    hits = _load_hits(session, repo_id, {h.chunk_id: h.similarity for h in found})
+    return [hits[h.chunk_id] for h in found if h.chunk_id in hits]
+
+
+def symbol_search(
+    session: Session, repo_id: int, question: str, *, limit: int = 10
+) -> list[SearchHit]:
+    """Chunks of symbols the question names outright (`verify_token`, `Cart`, `add_item`).
+
+    A word matches a symbol when it equals the symbol's name (case-insensitive). Symbols are
+    ordered by where the word appears in the question, then by position in the file.
+    """
+    words = [
+        w.lower()
+        for w in dict.fromkeys(re.findall(r"[A-Za-z0-9_]+", question))
+        if len(w) > 1 and w.lower() not in _STOPWORDS
+    ]
+    if not words:
+        return []
+    rows = session.execute(
+        select(
+            Chunk.id, Chunk.path, Chunk.kind, Chunk.label, Chunk.start_line, Chunk.end_line,
+            Chunk.text, Chunk.symbol_id, Symbol.name,
+        )
+        .join(Symbol, Chunk.symbol_id == Symbol.id)
+        .join(File, Chunk.file_id == File.id)
+        .where(File.repo_id == repo_id)
+        .where(func.lower(Symbol.name).in_(words))
+    ).all()
+    rows.sort(key=lambda r: (words.index(r[8].lower()), r[1], r[4]))
+    return [SearchHit(*r[:8], score=1.0) for r in rows[:limit]]
+
+
+def graph_neighbours(
+    session: Session, repo_id: int, seeds: Sequence[SearchHit], *, limit: int
+) -> list[SearchHit]:
+    """Chunks of functions that call, or are called by, the seeds (trusted links only)."""
+    seed_symbols = [s.symbol_id for s in seeds if s.symbol_id is not None]
+    if not seed_symbols or limit < 1:
+        return []
+    edges = session.execute(
+        select(Reference.from_symbol_id, Reference.to_symbol_id)
+        .join(File, Reference.file_id == File.id)
+        .where(
+            File.repo_id == repo_id,
+            Reference.kind == "call",
+            Reference.confidence.in_(_TRUSTED),
+            Reference.from_symbol_id.is_not(None),
+            Reference.to_symbol_id.is_not(None),
+            or_(
+                Reference.from_symbol_id.in_(seed_symbols),
+                Reference.to_symbol_id.in_(seed_symbols),
+            ),
+        )
+    ).all()
+    # neighbour symbol -> best (lowest) seed position that links to it
+    seed_pos = {sym: i for i, sym in reversed(list(enumerate(seed_symbols)))}
+    best: dict[int, int] = {}
+    for src, dst in edges:
+        for here, other in ((src, dst), (dst, src)):
+            if here in seed_pos and other not in seed_pos:
+                best[other] = min(best.get(other, seed_pos[here]), seed_pos[here])
+    if not best:
+        return []
+    chunks = session.execute(
+        select(
+            Chunk.id, Chunk.path, Chunk.kind, Chunk.label, Chunk.start_line, Chunk.end_line,
+            Chunk.text, Chunk.symbol_id,
+        )
+        .join(File, Chunk.file_id == File.id)
+        .where(File.repo_id == repo_id, Chunk.symbol_id.in_(list(best)), Chunk.kind != "part")
+    ).all()
+    chunks.sort(key=lambda r: (best[r[7]], r[1], r[4]))
+    return [SearchHit(*r, score=0.0) for r in chunks[:limit]]
+
+
+def hybrid_search(
+    session: Session,
+    repo_id: int,
+    question: str,
+    *,
+    mode: Mode = "hybrid",
+    embedder: QueryEmbedder | None = None,
+    vectors: RepoVectors | None = None,
+    limit: int = 10,
+    graph: int = 0,
+) -> list[HybridHit]:
+    """Search a repository.
+
+    mode "lexical" is keyword + symbol-name only (needs no embeddings); "vector" is the
+    embedding search alone; "hybrid" fuses all three. Hybrid and vector need `embedder` and
+    `vectors`; without them hybrid quietly becomes lexical, vector raises ValueError.
+    `graph` is the number of call-graph neighbours to append (0 = off).
+    """
+    have_vectors = embedder is not None and vectors is not None
+    if mode == "vector" and not have_vectors:
+        raise ValueError("vector search needs an embedder and a vector index")
+    pool = max(limit * _POOL_FACTOR, _MIN_POOL)
+
+    rankings: dict[str, list[int]] = {}
+    by_id: dict[int, SearchHit] = {}
+
+    def add(name: str, hits: list[SearchHit]) -> None:
+        rankings[name] = [h.chunk_id for h in hits]
+        for h in hits:
+            by_id.setdefault(h.chunk_id, h)
+
+    if embedder is not None and vectors is not None and mode in ("hybrid", "vector"):
+        add("vector", vector_search(session, repo_id, question, embedder, vectors, limit=pool))
+    if mode in ("hybrid", "lexical"):
+        add("lexical", lexical_search(session, repo_id, question, limit=pool))
+        add("symbol", symbol_search(session, repo_id, question, limit=pool))
+
+    fused = reciprocal_rank_fusion(rankings)[:limit]
+    results = [HybridHit(by_id[i], score, srcs) for i, score, srcs in fused]
+
+    if graph > 0 and results:
+        seen = {r.hit.chunk_id for r in results}
+        seeds = [r.hit for r in results[:_GRAPH_SEEDS]]
+        results += [
+            HybridHit(h, 0.0, ("graph",))
+            for h in graph_neighbours(session, repo_id, seeds, limit=graph + len(seen))
+            if h.chunk_id not in seen
+        ][:graph]
+    return results
