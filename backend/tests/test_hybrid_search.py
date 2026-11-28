@@ -10,6 +10,8 @@ from app.ingestion.structure import analyse_repository
 from app.retrieval.hybrid import (
     graph_neighbours,
     hybrid_search,
+    identifier_words,
+    is_test_path,
     reciprocal_rank_fusion,
     symbol_search,
     vector_search,
@@ -110,6 +112,31 @@ def test_symbol_search_matches_names_in_any_case(session, ready) -> None:
     assert symbol_search(session, repo_id, "") == []
 
 
+@pytest.mark.parametrize(
+    ("question", "words"),
+    [
+        ("how does verify_token work", ["verify_token"]),
+        ("what is verifyToken and ReferenceResolver", ["verifytoken", "referenceresolver"]),
+        ("where is `repo` used", ["repo"]),  # backticks say "this is a code name"
+        ("where is the repo path checked", []),  # plain English words are not names
+        ("Where is Cart handled?", []),  # a lone capitalised word is ambiguous: skip it
+        ("verify_token, then `verify_token` and VERIFY_TOKEN", ["verify_token"]),
+        ("`add_item` before verify_token", ["add_item", "verify_token"]),
+        ("an __init__ file and `__init__`", []),  # dunders are shared by many methods
+        ("", []),
+    ],
+)
+def test_identifier_words(question, words) -> None:
+    assert identifier_words(question) == words
+
+
+def test_plain_english_words_do_not_match_symbols_of_the_same_name(session, ready) -> None:
+    """`add_item`-like names are found, but the word 'cart' alone must not match a symbol."""
+    repo_id, _ = ready
+    assert symbol_search(session, repo_id, "add item to the cart") == []
+    assert labels(symbol_search(session, repo_id, "what does `add_item` do")) == ["shop.cart.add_item"]
+
+
 def test_symbol_search_orders_by_position_in_the_question(session, ready) -> None:
     repo_id, _ = ready
     hits = symbol_search(session, repo_id, "add_item then verify_token")
@@ -203,6 +230,63 @@ def test_results_are_scoped_to_one_repository(session, ready, tmp_path, store, e
 
     hits = hybrid_search(session, repo_id, "verify_token", embedder=embedder, vectors=vectors, limit=20)
     assert all(not h.hit.path.startswith("x.py") for h in hits)
+
+
+# --- test files rank below source ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("tests/test_cart.py", True),
+        ("app/tests/helpers.py", True),
+        ("test_cart.py", True),
+        ("shop/test_cart.py", True),
+        ("shop/cart_test.py", True),
+        ("conftest.py", True),
+        ("web/cart.test.ts", True),
+        ("web/cart.spec.js", True),
+        ("src/__tests__/cart.js", True),
+        ("shop/cart.py", False),
+        ("shop/contest.py", False),
+        ("shop/attestation.py", False),
+        ("docs/testing-guide.md", False),
+        ("latest/cart.py", False),
+    ],
+)
+def test_is_test_path(path, expected) -> None:
+    assert is_test_path(path) is expected
+
+
+@pytest.fixture
+def with_test_twin(session, tmp_path, store, embedder):
+    """A source function and a test that repeats its words, so both match a question."""
+    root = tmp_path / "twin"
+    (root / "tests").mkdir(parents=True)
+    (root / "pay.py").write_bytes(b"def charge_card(card):\n    return card\n")
+    (root / "tests" / "test_pay.py").write_bytes(
+        b"def test_charge_card_charge_card_charge_card():\n    charge_card('card')\n"
+    )
+    repo_id = scan_and_store(session, root).repo_id
+    analyse_repository(session, repo_id)
+    index_repository(session, repo_id)
+    embed_repository(session, repo_id, embedder, store)
+    return repo_id
+
+
+def test_source_ranks_above_a_test_that_matches_better(session, with_test_twin) -> None:
+    question = "charge card"
+    plain = hybrid_search(session, with_test_twin, question, mode="lexical", include_tests=True)
+    assert plain[0].hit.path == "tests/test_pay.py"  # the test repeats the words more
+
+    ranked = hybrid_search(session, with_test_twin, question, mode="lexical")
+    assert ranked[0].hit.path == "pay.py"
+    assert any(h.hit.path == "tests/test_pay.py" for h in ranked)  # demoted, not removed
+
+
+def test_a_test_still_wins_when_nothing_else_matches(session, with_test_twin) -> None:
+    hits = hybrid_search(session, with_test_twin, "test_charge_card_charge_card_charge_card", mode="lexical")
+    assert hits[0].hit.path == "tests/test_pay.py"
 
 
 # --- graph expansion ----------------------------------------------------------------------

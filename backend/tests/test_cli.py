@@ -159,7 +159,16 @@ def test_search_graph_option_adds_neighbours(tmp_path, capsys) -> None:
     capsys.readouterr()
     assert main(["search", str(root), "alpha", "--mode", "lexical", "--limit", "1", "--graph", "3"]) == 0
     out = capsys.readouterr().out
-    assert "m.alpha  [lexical+symbol]" in out and "m.beta  [graph]" in out
+    assert "m.alpha  [lexical]" in out and "m.beta  [graph]" in out
+
+
+def test_include_tests_flag_is_accepted_by_search_and_eval(repo, tmp_path, capsys) -> None:
+    main(["index", str(repo)])
+    capsys.readouterr()
+    assert main(["search", str(repo), "who calls b", "--include-tests"]) == 0
+    golden = tmp_path / "g.json"
+    golden.write_text('[{"question": "who calls b", "expected": ["a.a"]}]', encoding="utf-8")
+    assert main(["eval", str(repo), "--golden", str(golden), "--include-tests"]) == 0
 
 
 def test_search_with_no_match(repo, capsys) -> None:

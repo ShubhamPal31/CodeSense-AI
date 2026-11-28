@@ -71,12 +71,18 @@ def _build_parser() -> argparse.ArgumentParser:
     search.add_argument(
         "--graph", type=int, default=0, metavar="N", help="Add up to N callers/callees of the top hits"
     )
+    search.add_argument(
+        "--include-tests", action="store_true", help="Don't rank test files below source files"
+    )
 
     ev = sub.add_parser("eval", help="Measure search quality on a golden question set")
     ev.add_argument("path", help="Path to the (already indexed) repository root")
     ev.add_argument("--golden", default=str(DEFAULT_GOLDEN), help="Golden questions JSON file")
     ev.add_argument("--k", type=int, nargs="+", default=list(DEFAULT_KS), help="Cut-offs for recall@k")
     ev.add_argument("--graph", type=int, default=3, metavar="N", help="Graph neighbours to try (0 = off)")
+    ev.add_argument(
+        "--include-tests", action="store_true", help="Don't rank test files below source files"
+    )
     ev.add_argument(
         "--misses", type=int, default=0, metavar="K", help="List questions not fully found in the top K"
     )
@@ -156,7 +162,7 @@ def _eval(session: Session, settings: Settings, repo_id: int, args: argparse.Nam
         def run(q: str, n: int):
             found = hybrid_search(
                 session, repo_id, q, mode=mode, embedder=embedder, vectors=vectors,
-                limit=n - extra, graph=extra,
+                limit=n - extra, graph=extra, include_tests=args.include_tests,
             )
             return [h.hit for h in found]
 
@@ -215,6 +221,7 @@ def _search(session: Session, settings: Settings, repo_id: int, args: argparse.N
             hits = hybrid_search(
                 session, repo_id, args.question, mode=mode, embedder=embedder,
                 vectors=vectors, limit=args.limit, graph=args.graph,
+                include_tests=args.include_tests,
             )
         except (EmbeddingError, VectorStoreError) as exc:
             print(f"error: vector search failed: {exc}\nTry --mode lexical.", file=sys.stderr)

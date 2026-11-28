@@ -28,7 +28,21 @@ _MIN_POOL = 30
 _GRAPH_SEEDS = 5  # how many top results are expanded
 _TRUSTED = ("high", "medium")  # reference confidence worth following
 
+TEST_PENALTY = 0.5  # test chunks keep this share of their fused score
+_TEST_DIRS = frozenset({"test", "tests", "__tests__", "spec", "specs"})
+
 Mode = Literal["hybrid", "lexical", "vector"]
+
+
+def is_test_path(path: str) -> bool:
+    """Whether a repo-relative path ('/' separators) is a test file, by naming convention."""
+    *folders, name = path.lower().split("/")
+    return (
+        any(part in _TEST_DIRS for part in folders)
+        or name == "conftest.py"
+        or name.startswith("test_")
+        or name.rsplit(".", 1)[0].endswith(("_test", ".test", ".spec"))
+    )
 
 
 class QueryEmbedder(Protocol):
@@ -91,19 +105,43 @@ def vector_search(
     return [hits[h.chunk_id] for h in found if h.chunk_id in hits]
 
 
+_BACKTICKED = re.compile(r"`([A-Za-z_][A-Za-z0-9_]*)`")
+_WORD = re.compile(r"[A-Za-z0-9_]+")
+_HUMP = re.compile(r"[a-z0-9][A-Z]")  # a lower-case letter followed by a capital: camelCase
+
+
+def identifier_words(question: str) -> list[str]:
+    """Lower-cased words of the question that look like code names, in order, without repeats.
+
+    A word counts when it has an underscore (`verify_token`), a camelCase or PascalCase hump
+    (`verifyToken`, `ReferenceResolver`), or the user put it in backticks (`` `repo` ``).
+    Dunder names (`__init__`) are skipped: dozens of methods share them, so they identify nothing.
+    """
+    found: list[str] = []
+    candidates = [(m.start(), m.group(1)) for m in _BACKTICKED.finditer(question)]
+    candidates += [
+        (m.start(), m.group()) for m in _WORD.finditer(question) if "_" in m.group() or _HUMP.search(m.group())
+    ]
+    for _, word in sorted(candidates):
+        lowered = word.lower()
+        is_dunder = lowered.startswith("__") and lowered.endswith("__")  # __init__ names everyone
+        if len(word) > 1 and lowered not in _STOPWORDS and not is_dunder and lowered not in found:
+            found.append(lowered)
+    return found
+
+
 def symbol_search(
     session: Session, repo_id: int, question: str, *, limit: int = 10
 ) -> list[SearchHit]:
     """Chunks of symbols the question names outright (`verify_token`, `Cart`, `add_item`).
 
-    A word matches a symbol when it equals the symbol's name (case-insensitive). Symbols are
-    ordered by where the word appears in the question, then by position in the file.
+    Only words that look like identifiers are tried (see `identifier_words`): a plain word such
+    as "repo" or "path" is just as likely to be English as a name, and matching it floods the
+    results with test fixtures called `repo`. A word matches a symbol when it equals the
+    symbol's name (case-insensitive). Symbols are ordered by where the word appears in the
+    question, then by position in the file.
     """
-    words = [
-        w.lower()
-        for w in dict.fromkeys(re.findall(r"[A-Za-z0-9_]+", question))
-        if len(w) > 1 and w.lower() not in _STOPWORDS
-    ]
+    words = identifier_words(question)
     if not words:
         return []
     rows = session.execute(
@@ -173,13 +211,15 @@ def hybrid_search(
     vectors: RepoVectors | None = None,
     limit: int = 10,
     graph: int = 0,
+    include_tests: bool = False,
 ) -> list[HybridHit]:
     """Search a repository.
 
     mode "lexical" is keyword + symbol-name only (needs no embeddings); "vector" is the
     embedding search alone; "hybrid" fuses all three. Hybrid and vector need `embedder` and
     `vectors`; without them hybrid quietly becomes lexical, vector raises ValueError.
-    `graph` is the number of call-graph neighbours to append (0 = off).
+    `graph` is the number of call-graph neighbours to append (0 = off). Chunks of test files
+    are ranked below source files unless `include_tests` is true.
     """
     have_vectors = embedder is not None and vectors is not None
     if mode == "vector" and not have_vectors:
@@ -200,8 +240,18 @@ def hybrid_search(
         add("lexical", lexical_search(session, repo_id, question, limit=pool))
         add("symbol", symbol_search(session, repo_id, question, limit=pool))
 
-    fused = reciprocal_rank_fusion(rankings)[:limit]
-    results = [HybridHit(by_id[i], score, srcs) for i, score, srcs in fused]
+    fused = reciprocal_rank_fusion(rankings)
+    if not include_tests:
+        # Tests repeat the words of the code they test, so they crowd out the real answer.
+        # Scale their score down and re-sort (ties keep the fused order: sort is stable).
+        fused = sorted(
+            (
+                (i, score * (TEST_PENALTY if is_test_path(by_id[i].path) else 1.0), srcs)
+                for i, score, srcs in fused
+            ),
+            key=lambda item: -item[1],
+        )
+    results = [HybridHit(by_id[i], score, srcs) for i, score, srcs in fused[:limit]]
 
     if graph > 0 and results:
         seen = {r.hit.chunk_id for r in results}
