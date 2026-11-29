@@ -335,3 +335,14 @@ def test_ask_before_indexing_is_an_error(auth_repo, capsys) -> None:
     capsys.readouterr()
     assert main(["ask", str(auth_repo), "anything"]) == 2
     assert "run `index` first" in capsys.readouterr().err
+
+
+def test_ask_understands_the_fullwidth_citation_style_some_models_use(auth_repo, capsys, fake_llm) -> None:
+    """gpt-oss writes 【1†L2-L3】 instead of [1]; that must count as a citation, not 'none'."""
+    fake_llm.replies = ["Tokens are checked in verify_token【1†L2-L3】."]
+    main(["index", str(auth_repo)])
+    capsys.readouterr()
+    assert main(["ask", str(auth_repo), "token verified"]) == 0
+    out = capsys.readouterr().out
+    assert "verify_token[1]." in out and "【" not in out
+    assert "Sources cited:" in out and "auth.py:" in out and "warning" not in out

@@ -41,7 +41,7 @@ def test_sources_are_numbered_in_rank_order_with_locations() -> None:
 
 def test_system_prompt_states_the_grounding_and_citation_rules() -> None:
     text = SYSTEM_PROMPT.lower()
-    for phrase in ("only the numbered sources", "do not guess", "cite", "never invent", "untrusted"):
+    for phrase in ("only the numbered sources", "do not guess", "cite", "never invent", "untrusted", "plain square"):
         assert phrase in text
 
 

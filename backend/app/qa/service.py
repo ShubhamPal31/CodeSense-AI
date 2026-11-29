@@ -25,9 +25,33 @@ NOTHING_FOUND = "I could not find anything in the indexed code that relates to t
 
 # Text in code (```fences``` or `inline`) is left alone: `items[1]` is code, not a citation.
 _CODE = re.compile(r"(```.*?```|`[^`\n]*`)", re.DOTALL)
-# [1], [1, 3]; not directly after a word or ')' (that is indexing: `arr[1]`). The optional
-# space in front goes with the marker when it is removed.
-_CITATION = re.compile(r"( ?)(?<![\w)])\[(\d{1,3}(?:\s*,\s*\d{1,3})*)\]")
+# What a model writes inside a citation: numbers, ranges and lists, e.g. "1", "6-8", "1, 3".
+# Ranges may use any dash (hyphen, non-breaking hyphen, en/em dash); lists may use a
+# fullwidth comma.
+_DASH = r"[-‐‑‒–—]"
+_ITEM = rf"\d{{1,3}}(?:\s*{_DASH}\s*\d{{1,3}})?"
+_ITEMS = rf"{_ITEM}(?:\s*[,，]\s*{_ITEM})*"
+# Two spellings are accepted:
+#   [1], [1, 3], [6-8]  not directly after a word or ')' (that is indexing: `arr[1]`)
+#   【1】, 【7†L98-L108】  the form some models (gpt-oss) are trained to emit; the "†..." part
+#                        is a line reference into the source and is dropped
+# The optional space in front goes with the marker when it is removed.
+_CITATION = re.compile(
+    rf"( ?)(?:(?<![\w)])\[({_ITEMS})\]|【\s*({_ITEMS})\s*(?:†[^】]*)?】)"
+)
+_RANGE_OR_NUMBER = re.compile(rf"(\d{{1,3}})(?:\s*{_DASH}\s*(\d{{1,3}}))?")
+_MAX_RANGE = 20  # "[1-500]" is not a citation of 500 sources
+
+
+def _numbers_in(group: str) -> list[int]:
+    """The source numbers named by "1, 3-5" (ranges expanded)."""
+    numbers: list[int] = []
+    for first, last in _RANGE_OR_NUMBER.findall(group):
+        low = int(first)
+        high = int(last) if last else low
+        span = range(low, high + 1) if 0 <= high - low <= _MAX_RANGE else [low, high]
+        numbers.extend(span)
+    return numbers
 
 
 @dataclass(frozen=True)
@@ -48,24 +72,25 @@ class Answer:
 
 
 def link_citations(text: str, sources: Sequence[Source]) -> tuple[str, list[int], list[int]]:
-    """Check the `[n]` markers in `text` against `sources`.
+    """Check the citation markers in `text` against `sources`.
 
     Returns (cleaned text, cited numbers in order of first appearance, invalid numbers).
-    Markers naming a source that was not offered are removed from the text.
+    Every accepted spelling (`[1]`, `[1, 3]`, `[6-8]`, `【1†L9-L12】`) is rewritten as plain
+    `[1]` / `[1, 3]`; markers naming a source that was not offered are removed.
     """
     offered = {s.number for s in sources}
     cited: list[int] = []
     invalid: list[int] = []
 
     def fix(match: re.Match[str]) -> str:
-        space, group = match.group(1), match.group(2)
-        numbers = [int(n) for n in re.split(r"\s*,\s*", group.strip())]
+        space, group = match.group(1), match.group(2) or match.group(3)
+        numbers = _numbers_in(group)
         good = [n for n in numbers if n in offered]
         for n in numbers:
             bucket = cited if n in offered else invalid
             if n not in bucket:
                 bucket.append(n)
-        return f"{space}[{', '.join(map(str, good))}]" if good else ""
+        return f"{space}[{', '.join(map(str, dict.fromkeys(good)))}]" if good else ""
 
     parts = _CODE.split(text)
     for i in range(0, len(parts), 2):  # even parts are prose; odd parts are code

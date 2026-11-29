@@ -56,9 +56,64 @@ def test_text_without_markers_is_unchanged() -> None:
     assert link_citations("No sources cited.", [src(1)]) == ("No sources cited.", [], [])
 
 
-def test_ranges_and_words_in_brackets_are_left_alone() -> None:
-    text, cited, invalid = link_citations("See [1-3] and [note] and [].", [src(1)])
-    assert text == "See [1-3] and [note] and []." and cited == [] and invalid == []
+def test_words_and_empty_brackets_are_left_alone() -> None:
+    text, cited, invalid = link_citations("See [note] and [] and [a-b].", [src(1)])
+    assert text == "See [note] and [] and [a-b]." and cited == [] and invalid == []
+
+
+# Real citation styles seen from gpt-oss-120b on Groq (and the cases around them).
+
+
+def test_fullwidth_brackets_with_line_references_are_understood_and_normalised() -> None:
+    sources = [src(n) for n in range(1, 9)]
+    text, cited, invalid = link_citations(
+        "(`IGNORED_DIRS` is defined in the header)【1†L19-L28】 and the loader【5†L58-L66】.", sources
+    )
+    assert text == "(`IGNORED_DIRS` is defined in the header)[1] and the loader[5]."
+    assert (cited, invalid) == ([1, 5], [])
+
+
+def test_fullwidth_markers_inside_a_table_cell() -> None:
+    text, cited, _ = link_citations("| `index_repository` | 【7†L98-L108】 |", [src(n) for n in range(1, 9)])
+    assert text == "| `index_repository` | [7] |" and cited == [7]
+
+
+def test_bare_fullwidth_number_without_a_line_reference() -> None:
+    text, cited, _ = link_citations("The reset flag tells the caller【2】.", [src(1), src(2)])
+    assert text == "The reset flag tells the caller[2]." and cited == [2]
+
+
+def test_invented_fullwidth_citations_are_removed_like_any_other() -> None:
+    text, cited, invalid = link_citations("It works【1】 and more 【99†L1-L2】.", [src(1)])
+    assert text == "It works[1] and more." and (cited, invalid) == ([1], [99])
+
+
+@pytest.mark.parametrize("dash", ["-", "‑", "–", "—"])
+def test_ranges_with_any_dash_are_expanded(dash) -> None:
+    sources = [src(n) for n in range(1, 9)]
+    text, cited, invalid = link_citations(f"The tests confirm it [6{dash}8].", sources)
+    assert text == "The tests confirm it [6, 7, 8]." and cited == [6, 7, 8] and invalid == []
+
+
+def test_a_range_reaching_past_the_offered_sources_keeps_only_the_real_ones() -> None:
+    text, cited, invalid = link_citations("See [2-4].", [src(1), src(2), src(3)])
+    assert text == "See [2, 3]." and (cited, invalid) == ([2, 3], [4])
+
+
+def test_mixed_lists_of_numbers_and_ranges() -> None:
+    text, cited, _ = link_citations("See [1, 3-4, 6] and 【2，5】.", [src(n) for n in range(1, 8)])
+    assert text == "See [1, 3, 4, 6] and [2, 5]." and cited == [1, 3, 4, 6, 2, 5]
+
+
+def test_an_absurd_range_is_not_a_citation_of_hundreds_of_sources() -> None:
+    text, cited, invalid = link_citations("See [1-500].", [src(1), src(2)])
+    assert cited == [1] and invalid == [500] and text == "See [1]."
+
+
+def test_fullwidth_markers_inside_code_are_left_alone() -> None:
+    original = "`x【1】` and\n```\ny【2】\n```\nthen【1】"
+    text, cited, _ = link_citations(original, [src(1), src(2)])
+    assert text == original[:-3] + "[1]" and cited == [1]
 
 
 # --- the full flow ------------------------------------------------------------------------
