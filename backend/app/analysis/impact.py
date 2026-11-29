@@ -35,9 +35,13 @@ class AffectedItem:
     name: str  # qualified name, file path, or "<module level of path>"
     path: str  # the file it lives in
     depth: int  # 1 = depends on it directly, 2 = through one other, ...
-    via: str  # what it depends on one step closer to the change
-    sites: tuple[str, ...]  # "path:line" of each call or import that links it
+    via: str  # what it depends on one step closer to the change (the nearest route)
+    sites: tuple[str, ...]  # "path:line" of each call or import on that route only
     is_test: bool
+    # Other routes to the change: (via, sites) pairs, for items that depend on it in several
+    # ways (e.g. a function that calls two different callers of the changed function).
+    # Their sites are kept with their own route, never mixed into `sites`.
+    also: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -69,18 +73,37 @@ class Impact:
 
 
 def _merge(items: list[tuple[str, str, int, str, str, bool]]) -> list[AffectedItem]:
-    """Merge (name, path, depth, via, site, is_test) rows: one item per name, nearest depth,
-    every call/import site kept once, in order of first appearance."""
-    merged: dict[str, list] = {}
+    """Merge (name, path, depth, via, site, is_test) rows into one item per name.
+
+    An item can be reached by several routes (it depends on the change through different
+    intermediaries). The nearest route (first seen on ties) becomes the item's `via`/`depth`
+    and carries only its own sites; the others go to `also` with their own sites, so a call
+    site is never shown under a route it does not belong to.
+    """
+    merged: dict[str, dict] = {}
     for name, path, depth, via, site, is_test in items:
-        entry = merged.setdefault(name, [path, depth, via, [], is_test])
-        if depth < entry[1]:
-            entry[1], entry[2] = depth, via
-        if site not in entry[3]:
-            entry[3].append(site)
-    return [
-        AffectedItem(name, e[0], e[1], e[2], tuple(e[3]), e[4]) for name, e in merged.items()
-    ]
+        entry = merged.setdefault(name, {"path": path, "is_test": is_test, "routes": {}})
+        route = entry["routes"].setdefault(via, {"depth": depth, "sites": []})
+        route["depth"] = min(route["depth"], depth)
+        if site not in route["sites"]:
+            route["sites"].append(site)
+
+    result = []
+    for name, entry in merged.items():
+        routes = sorted(entry["routes"].items(), key=lambda kv: kv[1]["depth"])  # stable
+        (via, nearest), *others = routes
+        result.append(
+            AffectedItem(
+                name,
+                entry["path"],
+                nearest["depth"],
+                via,
+                tuple(nearest["sites"]),
+                entry["is_test"],
+                tuple((v, tuple(r["sites"])) for v, r in others),
+            )
+        )
+    return result
 
 
 def _importing_tests(session: Session, repo_id: int, paths: set[str], skip: set[str]) -> list[str]:

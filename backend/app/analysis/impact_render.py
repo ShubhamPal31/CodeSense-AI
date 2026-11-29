@@ -16,11 +16,11 @@ def _depth_heading(depth: int, kind: str) -> str:
     return f"Through {'one other' if depth == 2 else f'{depth - 1} others'}:"
 
 
-def _sites(item: AffectedItem, kind: str) -> str:
+def _sites(sites: tuple[str, ...], kind: str) -> str:
     """Call or import sites, grouped by file: 'a.py:4, 9; b.py:2'. For a file impact the
     importer is the item itself, so only the line numbers are shown."""
     by_path: dict[str, set[int]] = defaultdict(set)
-    for site in item.sites:
+    for site in sites:
         path, _, line = site.rpartition(":")
         by_path[path].add(int(line))
     if kind == "file":
@@ -34,6 +34,17 @@ def _sites(item: AffectedItem, kind: str) -> str:
 
 def _short(name: str) -> str:
     return name if name.startswith("<") or "/" in name else name.rsplit(".", 1)[-1]
+
+
+def _item_line(item: AffectedItem, kind: str) -> str:
+    """'name  via X  (sites)', then '; also via Y (sites)' for every other route.
+
+    Each route shows only its own call or import lines."""
+    via = f"  via {_short(item.via)}" if item.depth > 1 else ""
+    line = f"  {item.name}{via}  ({_sites(item.sites, kind)})"
+    for other_via, other_sites in item.also:
+        line += f"; also via {_short(other_via)} ({_sites(other_sites, kind)})"
+    return line
 
 
 def _summary(impact: Impact) -> str:
@@ -88,10 +99,7 @@ def render_impact(impact: Impact) -> str:
             by_depth[item.depth].append(item)
         for depth in sorted(by_depth):
             lines += ["", _depth_heading(depth, impact.kind)]
-            for item in by_depth[depth]:
-                via = f"  via {_short(item.via)}" if depth > 1 and impact.kind == "symbol" else ""
-                via = f"  via {item.via}" if depth > 1 and impact.kind == "file" else via
-                lines.append(f"  {item.name}{via}  ({_sites(item, impact.kind)})")
+            lines += [_item_line(item, impact.kind) for item in by_depth[depth]]
     lines += _tests_section(impact)
 
     lines.append("")
