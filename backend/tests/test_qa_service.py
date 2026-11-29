@@ -307,3 +307,29 @@ def test_a_graph_fact_is_enough_even_if_search_finds_nothing(session, calls_repo
     llm = FakeLLM("Only handle calls it [1].")
     answer = ask(session, calls_repo_id, "Who calls `verify_token`?", llm, max_sources=1, graph=0)
     assert not answer.no_context and answer.sources[0].is_fact
+
+
+@pytest.fixture
+def many_repo_id(session, tmp_path):
+    root = tmp_path / "many"
+    root.mkdir()
+    functions = [f"def alpha_{i}():\n    return 'common'\n" for i in range(1, 7)]
+    functions.append("def caller():\n    alpha_1()\n")
+    (root / "many.py").write_bytes("\n".join(functions).encode())
+    rid = scan_and_store(session, root).repo_id
+    analyse_repository(session, rid)
+    index_repository(session, rid)
+    return rid
+
+
+def test_a_graph_fact_replaces_most_of_the_code_context(session, many_repo_id) -> None:
+    """Many mostly irrelevant chunks used to accompany the exact answer; now at most three."""
+    answer = ask(session, many_repo_id, "Who calls alpha_1? common alpha", FakeLLM("ok [1]"), max_sources=8)
+    code = [s for s in answer.sources if not s.is_fact]
+    assert answer.sources[0].is_fact and 1 <= len(code) <= 3
+
+
+def test_ordinary_questions_keep_the_full_context(session, many_repo_id) -> None:
+    answer = ask(session, many_repo_id, "common alpha", FakeLLM("ok [1]"), max_sources=8, graph=0)
+    assert not any(s.is_fact for s in answer.sources)
+    assert len(answer.sources) >= 6

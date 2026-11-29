@@ -22,7 +22,8 @@ from app.retrieval.lexical import SearchHit
 
 logger = logging.getLogger(__name__)
 
-NOTHING_FOUND = "I could not find anything in the indexed code that relates to that question."
+FACT_CODE_SOURCES = 3  # code chunks kept alongside an exact graph fact
+NOTHING_FOUND ="I could not find anything in the indexed code that relates to that question."
 
 # Text in code (```fences``` or `inline`) is left alone: `items[1]` is code, not a citation.
 _CODE = re.compile(r"(```.*?```|`[^`\n]*`)", re.DOTALL)
@@ -121,6 +122,11 @@ def ask(
     if not question:
         raise ValueError("the question is empty")
 
+    facts = graph_facts(session, repo_id, question)  # exact "who calls X" answers, if asked
+    if facts:
+        # The fact is the answer; a few code chunks to explain it are enough. More only add
+        # noise and tokens (a graph question matched nine mostly irrelevant chunks before).
+        max_sources, graph = min(max_sources, FACT_CODE_SOURCES), 0
     graph = max(0, min(graph, max_sources - 1))
     found = hybrid_search(
         session,
@@ -134,7 +140,6 @@ def ask(
         include_tests=include_tests,
     )
     hits = [h.hit for h in found]
-    facts = graph_facts(session, repo_id, question)  # exact "who calls X" answers, if asked
     if not hits and not facts:
         return Answer(question, NOTHING_FOUND, citations=[], sources=[], no_context=True)
 

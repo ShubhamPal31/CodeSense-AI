@@ -7,6 +7,7 @@
     python -m app.cli ask <path> "question"   answer with citations (needs a configured model)
     python -m app.cli callers|callees|flow <path> <name>    call graph (see app/graph_cli.py)
     python -m app.cli imports|dependents <path> <file>      file dependencies
+    python -m app.cli eval-graph <path>       graph answers vs hand-checked ground truth
     python -m app.cli eval <path>         recall@k / MRR of each search system on eval/golden.json
 """
 
@@ -22,6 +23,12 @@ from app.config import Settings, get_settings
 from app.core.logging import setup_logging
 from app.core.paths import PathSecurityError, resolve_repo_root
 from app.db.session import engine_from_settings, init_db, make_session_factory
+from app.evaluation.graph_eval import (
+    evaluate_graph,
+    format_graph_report,
+    load_graph_golden,
+    unknown_graph_names,
+)
 from app.evaluation.harness import (
     DEFAULT_KS,
     GoldenSetError,
@@ -45,6 +52,7 @@ from app.retrieval.hybrid import hybrid_search
 from app.retrieval.lexical import lexical_search
 
 DEFAULT_GOLDEN = Path(__file__).resolve().parents[2] / "eval" / "golden.json"
+DEFAULT_GRAPH_GOLDEN = Path(__file__).resolve().parents[2] / "eval" / "graph_golden.json"
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -96,6 +104,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     graph_cli.add_parsers(sub)
+
+    eg = sub.add_parser("eval-graph", help="Check graph answers (who calls X...) against known truth")
+    eg.add_argument("path", help="Path to the (already indexed) repository root")
+    eg.add_argument(
+        "--golden", default=str(DEFAULT_GRAPH_GOLDEN), help="Graph golden questions JSON file"
+    )
 
     ev = sub.add_parser("eval", help="Measure search quality on a golden question set")
     ev.add_argument("path", help="Path to the (already indexed) repository root")
@@ -216,6 +230,25 @@ def _eval(session: Session, settings: Settings, repo_id: int, args: argparse.Nam
     if args.misses:
         for report in reports:
             print("\n" + format_misses(report, args.misses))
+    return 0
+
+
+def _eval_graph(session: Session, repo_id: int, args: argparse.Namespace) -> int:
+    """Score the graph answers against the hand-checked ground truth. Needs no model."""
+    try:
+        entries = load_graph_golden(Path(args.golden))
+    except GoldenSetError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    unknown = unknown_graph_names(session, repo_id, entries)
+    if unknown:
+        print(
+            "error: the graph golden set names things that are not in this index (wrong "
+            "repository root, or the code changed):\n  " + "\n  ".join(unknown),
+            file=sys.stderr,
+        )
+        return 2
+    print(format_graph_report(evaluate_graph(session, repo_id, entries)))
     return 0
 
 
@@ -350,6 +383,8 @@ def main(argv: list[str] | None = None) -> int:
                     print("error: nothing is indexed yet; run `index` first", file=sys.stderr)
                     return 2
                 return _eval(session, settings, repo.id, args)
+            elif args.command == "eval-graph":
+                return _eval_graph(session, repo.id, args)
             elif args.command in graph_cli.GRAPH_COMMANDS:
                 if count_chunks(session, repo.id) == 0:  # same "not indexed" check as the others
                     print("error: nothing is indexed yet; run `index` first", file=sys.stderr)

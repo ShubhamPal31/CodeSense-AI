@@ -17,6 +17,8 @@ from app.qa.graph_facts import detect_intents, graph_facts
         ("callers of handle", ["callers"]),
         ("who all calls handle", ["callers"]),
         ("What does handle call?", ["callees"]),
+        ("What does the ask function call?", ["callees"]),  # a name of several words
+        ("Which of the helpers does the scanner call?", ["callees"]),
         ("Which functions does handle call?", ["callees"]),  # not also "callers"
         ("what functions does `handle` call", ["callees"]),
         ("calls made by handle", ["callees"]),
@@ -36,6 +38,8 @@ from app.qa.graph_facts import detect_intents, graph_facts
         ("Explain verify_token", []),
         ("How are results from several searches merged?", []),
         ("Which tests cover the cart?", []),
+        ("What does the scanner do when it is called?", []),
+        ("What does the function do?", []),
         ("", []),
     ],
 )

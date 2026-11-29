@@ -30,8 +30,9 @@ _PATTERNS: list[tuple[Intent, re.Pattern[str]]] = [
     (
         "callees",
         re.compile(
-            rf"\b(?:what|which)\s+{_W}(?:does|do|is)\s+[\w.`/-]+\s+(?:call|invoke|calling)\b"
-            r"|\bcalls?\s+made\s+by\b|\bcallees?\s+of\b|\bwhat\s+does\s+[\w.`/-]+\s+call\b",
+            # "what does X call", "what does the ask function call": up to three words of name
+            rf"\b(?:what|which)\s+{_W}(?:does|do|is)\s+(?:[\w.`/-]+\s+){{1,3}}(?:call|invoke|calling)\b"
+            r"|\bcalls?\s+made\s+by\b|\bcallees?\s+of\b",
             re.IGNORECASE,
         ),
     ),
@@ -101,6 +102,9 @@ class GraphFact:
     title: str  # "Callers of app.core.paths.resolve_within"
     kind: str  # "call-graph" or "import-graph"
     text: str  # what the model is shown
+    # The symbols or files the result lists (not the question's own target): the same facts
+    # as `text`, in a form code can compare against. Used by the graph evaluation.
+    items: tuple[str, ...] = ()
 
 
 def detect_intents(question: str) -> list[Intent]:
@@ -158,6 +162,7 @@ def _ambiguous(title: str, kind: str, lines: list[str], more: bool) -> GraphFact
         kind,
         f"The name in the question matches several things, so no single answer is possible. "
         f"Candidates:\n{body}\nAsk the user which one they mean.",
+        tuple(line.split("  (")[0] for line in lines),  # the candidates, without their locations
     )
 
 
@@ -178,12 +183,18 @@ def _call_fact(session: Session, repo_id: int, intent: Intent, question: str) ->
         include_tests=False,
     )  # fmt: skip
     text = render_call_trace(result)
+    items = tuple(
+        dict.fromkeys(
+            s.reached.qualified_name if s.reached else f"<module level of {s.edge.path}>"
+            for s in result.steps
+        )
+    )
     with_tests = len(edges_of(session, repo_id, symbol.id, direction, include_tests=True))
     without = len(edges_of(session, repo_id, symbol.id, direction, include_tests=False))
     if with_tests > without:
         text += f"\nnote: {with_tests - without} more call site(s) in test files were left out."
     verb = "Callers of" if direction == "callers" else "Calls made by"
-    return GraphFact(f"{verb} {symbol.qualified_name}", "call-graph", _exact(text))
+    return GraphFact(f"{verb} {symbol.qualified_name}", "call-graph", _exact(text), items)
 
 
 def _file_fact(session: Session, repo_id: int, intent: Intent, question: str) -> GraphFact | None:
@@ -201,13 +212,14 @@ def _file_fact(session: Session, repo_id: int, intent: Intent, question: str) ->
         session, repo_id, file, direction, depth=_DEFAULT_DEPTH[intent], include_tests=False
     )
     text = render_file_trace(result)
+    items = tuple(dict.fromkeys(s.reached.path for s in result.steps if s.reached))
     if direction == "imported_by":
         with_tests = len(imports_of(session, repo_id, file.id, direction, include_tests=True))
         without = len(imports_of(session, repo_id, file.id, direction, include_tests=False))
         if with_tests > without:
             text += f"\nnote: {with_tests - without} direct import(s) in test files were left out."
     title = f"Imports of {file.path}" if direction == "imports" else f"Files that depend on {file.path}"
-    return GraphFact(title, "import-graph", _exact(text))
+    return GraphFact(title, "import-graph", _exact(text), items)
 
 
 def _exact(text: str) -> str:
