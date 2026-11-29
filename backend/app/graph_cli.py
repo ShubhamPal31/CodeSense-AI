@@ -5,6 +5,8 @@
     flow <path> <name>         the call tree below a function (callees, depth 3 by default)
     imports <path> <file>      what a file imports
     dependents <path> <file>   which files import a file, directly or through others
+    impact <path> <name>       what a change to a function, class or file reaches, and the
+                               tests to run
 
 All answers come from the tables built by `index`; nothing here calls a model.
 """
@@ -15,11 +17,13 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app.analysis.dependencies import find_files, imports_of, trace_files
+from app.analysis.dependencies import FileRef, find_files, imports_of, trace_files
 from app.analysis.graph import SymbolRef, find_symbols, trace
+from app.analysis.impact import file_impact, find_targets, symbol_impact
+from app.analysis.impact_render import render_impact
 from app.analysis.render import render_call_trace, render_file_trace
 
-GRAPH_COMMANDS = ("callers", "callees", "flow", "imports", "dependents")
+GRAPH_COMMANDS = ("callers", "callees", "flow", "imports", "dependents", "impact")
 _MAX_CANDIDATES_SHOWN = 10
 
 
@@ -60,6 +64,16 @@ def add_parsers(sub: Any) -> None:
     dependents = sub.add_parser("dependents", help="Which files import a file (what a change affects)")
     common(dependents, "File: repo path, its end, or a dotted module, e.g. app/core/paths.py", 2)
 
+    impact = sub.add_parser("impact", help="What a change reaches, and which tests to run")
+    impact.add_argument("path", help="Path to the (already indexed) repository root")
+    impact.add_argument(
+        "name", help="Function, method, class or file, e.g. resolve_within or app/core/paths.py"
+    )
+    impact.add_argument(
+        "--depth", type=int, default=3, help="How many steps away to follow (default 3)"
+    )
+    confidence(impact)
+
 
 def _pick_symbol(session: Session, repo_id: int, name: str) -> SymbolRef | None:
     found = find_symbols(session, repo_id, name, limit=_MAX_CANDIDATES_SHOWN + 1)
@@ -91,10 +105,38 @@ def _pick_file(session: Session, repo_id: int, name: str):
     return found[0]
 
 
+def _impact(session: Session, repo_id: int, args: argparse.Namespace) -> int:
+    targets = find_targets(session, repo_id, args.name, limit=_MAX_CANDIDATES_SHOWN + 1)
+    if not targets:
+        print(f"error: no function, class or file matching '{args.name}'", file=sys.stderr)
+        return 2
+    if len(targets) > 1:
+        shown = targets[:_MAX_CANDIDATES_SHOWN]
+        lines = "\n".join(
+            f"  {t.path}" if isinstance(t, FileRef) else f"  {t.qualified_name}  ({t.location})"
+            for t in shown
+        )
+        more = "\n  ..." if len(targets) > len(shown) else ""
+        print(f"error: '{args.name}' is ambiguous; use a longer name, one of:\n{lines}{more}", file=sys.stderr)
+        return 2
+
+    (target,) = targets
+    if isinstance(target, FileRef):
+        result = file_impact(session, repo_id, target, depth=args.depth)
+    else:
+        result = symbol_impact(
+            session, repo_id, target, depth=args.depth, min_confidence=args.min_confidence
+        )
+    print(render_impact(result))
+    return 0
+
+
 def handle(session: Session, repo_id: int, args: argparse.Namespace) -> int:
     if args.depth < 1:
         print("error: --depth must be at least 1", file=sys.stderr)
         return 2
+    if args.command == "impact":
+        return _impact(session, repo_id, args)
     include_tests = not args.no_tests
 
     if args.command in ("callers", "callees", "flow"):
