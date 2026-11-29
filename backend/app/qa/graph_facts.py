@@ -107,6 +107,9 @@ _WORD = re.compile(r"[A-Za-z_]\w*")
 _HUMP = re.compile(r"[a-z0-9][A-Z]")
 
 MAX_FACTS = 2
+# Test files named in the impact report given to the model. It lists whatever it is shown, so
+# showing only the closest few (plus the total) is what keeps the answer short.
+FACT_TESTS_SHOWN = 8
 _MAX_CANDIDATES_SHOWN = 6
 _DEFAULT_DEPTH: dict[Intent, int] = {
     "callers": 1, "callees": 1, "flow": 3, "dependents": 2, "imports": 1, "impact": DEFAULT_DEPTH,
@@ -270,7 +273,7 @@ def _impact_fact(session: Session, repo_id: int, question: str) -> GraphFact | N
     return GraphFact(
         f"Impact of changing {impact.target}",
         "impact-report",
-        _exact(render_impact(impact)),
+        _exact(render_impact(impact, max_tests=FACT_TESTS_SHOWN)),
         items,
         tuple(impact.direct_tests),
     )

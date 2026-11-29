@@ -64,7 +64,7 @@ def _distance_label(depth: int) -> str:
     return "via 1 other" if depth == 2 else f"via {depth - 1} others"
 
 
-def _tests_section(impact: Impact) -> list[str]:
+def _tests_section(impact: Impact, max_tests: int) -> list[str]:
     chain, only_import = impact.chain_tests, impact.import_tests
     depths = impact.chain_test_depths
     if not chain and not only_import:
@@ -82,7 +82,7 @@ def _tests_section(impact: Impact) -> list[str]:
             continue
         out.append(f"  {heading}")
         for path in files:
-            if shown >= MAX_TESTS_SHOWN:
+            if shown >= max_tests:
                 break
             label = f"  {_distance_label(depths[path])}" if path in depths else ""
             out.append(f"    {path}{label}")
@@ -93,7 +93,10 @@ def _tests_section(impact: Impact) -> list[str]:
     return out
 
 
-def render_impact(impact: Impact) -> str:
+def render_impact(impact: Impact, *, max_tests: int = MAX_TESTS_SHOWN) -> str:
+    """The report. `max_tests` caps how many test files are listed by name (the closest ones);
+    the total is always given. A person reading the terminal wants many; a language model
+    given the same long list simply copies it, so `ask` passes a smaller number."""
     kind_word = "function or class" if impact.kind == "symbol" else "file"
     lines = [f"Impact of changing {kind_word} {impact.target} ({impact.location})"]
     production = impact.production
@@ -108,7 +111,7 @@ def render_impact(impact: Impact) -> str:
         for depth in sorted(by_depth):
             lines += ["", _depth_heading(depth, impact.kind)]
             lines += [_item_line(item, impact.kind) for item in by_depth[depth]]
-    lines += _tests_section(impact)
+    lines += _tests_section(impact, max_tests)
 
     lines.append("")
     if impact.truncated:

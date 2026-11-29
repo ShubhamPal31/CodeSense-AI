@@ -177,3 +177,15 @@ def test_distance_labels_for_longer_chains() -> None:
     from app.analysis.impact_render import _distance_label
 
     assert [_distance_label(d) for d in (1, 2, 3, 4)] == ["directly", "via 1 other", "via 2 others", "via 3 others"]
+
+
+def test_max_tests_caps_the_named_tests_but_keeps_the_total_and_the_closest() -> None:
+    tests = [
+        AffectedItem(f"t.test_{i}", f"tests/test_{i:02}.py", 1 + i // 5, "m.f", (f"tests/test_{i:02}.py:2",), True)
+        for i in range(20)
+    ]
+    out = render_impact(make_impact(items=make_impact().items + tests), max_tests=5)
+    assert "Tests to run (20):" in out
+    assert out.count("tests/test_") == 5 and "... and 15 more" in out
+    assert "tests/test_00.py  directly" in out  # the closest come first
+    assert "tests/test_19.py" not in out
