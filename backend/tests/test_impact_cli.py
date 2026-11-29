@@ -161,3 +161,19 @@ def test_truncation_and_confidence_wording_are_reported() -> None:
 def test_singular_wording() -> None:
     out = render_impact(make_impact(depth=1))
     assert "1 function or script in 1 file depend on it (up to 1 step away)." in out
+
+
+def test_tests_are_listed_closest_first_with_their_distance(repo, capsys) -> None:
+    _, out, _ = run(capsys, "impact", str(repo), "verify_token", "--depth", "2")
+    lines = out.splitlines()
+    assert "  in the chain, closest first (they call or import the changed code):" in lines
+    assert "    tests/test_auth.py  directly" in lines  # calls verify_token itself
+    assert "    tests/test_api.py  via 1 other" in lines  # reaches it through handle
+    assert lines.index("    tests/test_auth.py  directly") < lines.index("    tests/test_api.py  via 1 other")
+    assert "    tests/test_misc.py" in lines  # import-only tests carry no distance label
+
+
+def test_distance_labels_for_longer_chains() -> None:
+    from app.analysis.impact_render import _distance_label
+
+    assert [_distance_label(d) for d in (1, 2, 3, 4)] == ["directly", "via 1 other", "via 2 others", "via 3 others"]

@@ -60,8 +60,24 @@ class Impact:
         return [i for i in self.items if not i.is_test]
 
     @property
+    def chain_test_depths(self) -> dict[str, int]:
+        """Test file -> how many steps from the change its nearest test is (1 = directly)."""
+        depths: dict[str, int] = {}
+        for item in self.items:
+            if item.is_test:
+                depths[item.path] = min(item.depth, depths.get(item.path, item.depth))
+        return depths
+
+    @property
     def chain_tests(self) -> list[str]:
-        return sorted({i.path for i in self.items if i.is_test})
+        """Tests in the chain, closest to the change first (ties in alphabetical order)."""
+        depths = self.chain_test_depths
+        return sorted(depths, key=lambda path: (depths[path], path))
+
+    @property
+    def direct_tests(self) -> list[str]:
+        """Tests that call the changed function (or import the changed file) themselves."""
+        return sorted(path for path, depth in self.chain_test_depths.items() if depth == 1)
 
     @property
     def production_files(self) -> list[str]:

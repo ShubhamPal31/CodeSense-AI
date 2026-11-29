@@ -36,6 +36,10 @@ class GraphGolden:
     question: str
     kind: str  # call-graph | import-graph | impact-report | none
     expected: tuple[str, ...]  # symbols or files the answer must list (empty for "none")
+    # impact-report only: the test files that call or import the target themselves. Checked as
+    # a set, but only when given (the full list of tests in the chain changes with every new
+    # test that reaches the code, so it is not part of the ground truth).
+    expected_direct_tests: tuple[str, ...] = ()
 
 
 def load_graph_golden(path: Path) -> list[GraphGolden]:
@@ -52,6 +56,7 @@ def load_graph_golden(path: Path) -> list[GraphGolden]:
     for i, item in enumerate(raw, 1):
         item = item if isinstance(item, dict) else {}
         question, kind, expected = item.get("question"), item.get("kind"), item.get("expected")
+        direct = item.get("expected_direct_tests", [])
         valid = (
             isinstance(question, str)
             and question.strip()
@@ -65,7 +70,18 @@ def load_graph_golden(path: Path) -> list[GraphGolden]:
                 f"entry {i}: needs a 'question', a 'kind' of {KINDS}, and 'expected' (a "
                 "non-empty list of names, or an empty list for kind 'none')"
             )
-        entries.append(GraphGolden(question.strip(), kind, tuple(dict.fromkeys(expected))))
+        if not isinstance(direct, list) or not all(isinstance(t, str) and t for t in direct) or (
+            direct and kind != "impact-report"
+        ):
+            raise GoldenSetError(
+                f"entry {i}: 'expected_direct_tests' must be a list of test file paths, and is "
+                "only allowed for kind 'impact-report'"
+            )
+        entries.append(
+            GraphGolden(
+                question.strip(), kind, tuple(dict.fromkeys(expected)), tuple(dict.fromkeys(direct))
+            )
+        )
     return entries
 
 
@@ -83,7 +99,8 @@ def unknown_graph_names(
     )
     paths = set(session.scalars(select(File.path).where(File.repo_id == repo_id)))
     unknown = []
-    for name in dict.fromkeys(e for g in entries for e in g.expected):
+    wanted = (n for g in entries for n in (*g.expected, *g.expected_direct_tests))
+    for name in dict.fromkeys(wanted):
         module_level = name.removeprefix("<module level of ").removesuffix(">")
         if name not in symbols and name not in paths and module_level not in paths:
             unknown.append(name)
@@ -100,6 +117,8 @@ class GraphScore:
     ok: bool
     recall: float
     precision: float
+    tests_missing: tuple[str, ...] = ()  # expected direct tests the report did not mark direct
+    tests_extra: tuple[str, ...] = ()  # direct tests the report named that were not expected
 
 
 def score_graph_question(session: Session, repo_id: int, golden: GraphGolden) -> GraphScore:
@@ -119,12 +138,17 @@ def score_graph_question(session: Session, repo_id: int, golden: GraphGolden) ->
         )  # fmt: skip
     expected, listed = set(golden.expected), set(fact.items)
     hit = expected & listed
+    tests_missing = tests_extra = ()
+    if golden.expected_direct_tests:
+        wanted, found = set(golden.expected_direct_tests), set(fact.direct_tests)
+        tests_missing, tests_extra = tuple(sorted(wanted - found)), tuple(sorted(found - wanted))
     return GraphScore(
         golden.question, golden.kind, fact.title,
         tuple(sorted(expected - listed)), tuple(sorted(listed - expected)),
-        ok=expected == listed,
+        ok=expected == listed and not tests_missing and not tests_extra,
         recall=len(hit) / len(expected),
         precision=len(hit) / len(listed) if listed else 0.0,
+        tests_missing=tests_missing, tests_extra=tests_extra,
     )  # fmt: skip
 
 
@@ -182,6 +206,10 @@ def format_graph_report(report: GraphReport) -> str:
                 lines.append(f"        missing: {', '.join(s.missing)}")
             if s.extra:
                 lines.append(f"        extra:   {', '.join(s.extra)}")
+            if s.tests_missing:
+                lines.append(f"        direct tests missing: {', '.join(s.tests_missing)}")
+            if s.tests_extra:
+                lines.append(f"        direct tests extra:   {', '.join(s.tests_extra)}")
     asked, decoys = len(report.asked), len(report.decoys)
     lines += [
         "",

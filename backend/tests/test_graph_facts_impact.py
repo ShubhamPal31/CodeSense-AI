@@ -102,3 +102,12 @@ def test_unknown_names_and_questions_without_a_target_give_no_fact(session, repo
 def test_dependents_questions_still_get_the_import_graph_fact(session, repo_id) -> None:
     (fact,) = graph_facts(session, repo_id, "What depends on shop/auth.py?")
     assert fact.kind == "import-graph"
+
+
+def test_the_fact_reports_which_tests_call_the_target_directly(session, repo_id) -> None:
+    (fact,) = graph_facts(session, repo_id, "What would break if I change verify_token?")
+    assert fact.direct_tests == ("tests/test_auth.py",)
+    (file_fact,) = graph_facts(session, repo_id, "What is the impact of changing shop/auth.py?")
+    assert file_fact.direct_tests == ("tests/test_auth.py",)
+    (calls,) = graph_facts(session, repo_id, "Who calls verify_token?")
+    assert calls.direct_tests == ()  # only impact reports carry it

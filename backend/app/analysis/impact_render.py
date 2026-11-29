@@ -58,8 +58,15 @@ def _summary(impact: Impact) -> str:
     )
 
 
+def _distance_label(depth: int) -> str:
+    if depth == 1:
+        return "directly"
+    return "via 1 other" if depth == 2 else f"via {depth - 1} others"
+
+
 def _tests_section(impact: Impact) -> list[str]:
     chain, only_import = impact.chain_tests, impact.import_tests
+    depths = impact.chain_test_depths
     if not chain and not only_import:
         return [
             "",
@@ -68,7 +75,7 @@ def _tests_section(impact: Impact) -> list[str]:
     out = ["", f"Tests to run ({len(chain) + len(only_import)}):"]
     shown = 0
     for heading, files in (
-        ("in the chain (they call or import the changed code):", chain),
+        ("in the chain, closest first (they call or import the changed code):", chain),
         ("only import an affected file (weaker evidence):", only_import),
     ):
         if not files:
@@ -77,7 +84,8 @@ def _tests_section(impact: Impact) -> list[str]:
         for path in files:
             if shown >= MAX_TESTS_SHOWN:
                 break
-            out.append(f"    {path}")
+            label = f"  {_distance_label(depths[path])}" if path in depths else ""
+            out.append(f"    {path}{label}")
             shown += 1
     hidden = len(chain) + len(only_import) - shown
     if hidden > 0:

@@ -183,3 +183,9 @@ def test_the_system_prompt_explains_how_to_use_graph_facts() -> None:
 def test_the_system_prompt_explains_the_impact_report() -> None:
     assert "impact-report" in SYSTEM_PROMPT and "tests to run" in SYSTEM_PROMPT
     assert "do not predict failures" in SYSTEM_PROMPT.lower()
+
+
+def test_the_impact_rule_asks_for_a_short_non_alarmist_summary() -> None:
+    text = SYSTEM_PROMPT.lower()
+    assert 'say "affected", never "broken"' in text
+    assert "at most five" in text and "giving the total" in text

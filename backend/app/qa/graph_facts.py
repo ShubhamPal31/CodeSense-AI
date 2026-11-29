@@ -121,6 +121,8 @@ class GraphFact:
     # The symbols or files the result lists (not the question's own target): the same facts
     # as `text`, in a form code can compare against. Used by the graph evaluation.
     items: tuple[str, ...] = ()
+    # Impact reports only: the test files that call or import the target themselves.
+    direct_tests: tuple[str, ...] = ()
 
 
 def detect_intents(question: str) -> list[Intent]:
@@ -266,7 +268,11 @@ def _impact_fact(session: Session, repo_id: int, question: str) -> GraphFact | N
         impact = symbol_impact(session, repo_id, target, depth=DEFAULT_DEPTH)
     items = tuple(dict.fromkeys(i.name for i in impact.production))
     return GraphFact(
-        f"Impact of changing {impact.target}", "impact-report", _exact(render_impact(impact)), items
+        f"Impact of changing {impact.target}",
+        "impact-report",
+        _exact(render_impact(impact)),
+        items,
+        tuple(impact.direct_tests),
     )
 
 

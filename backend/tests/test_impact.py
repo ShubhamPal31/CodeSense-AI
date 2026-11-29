@@ -98,7 +98,10 @@ def test_production_and_tests_are_separated(session, repo_id) -> None:
         "<module level of shop/cli.py>", "shop.api.handle", "shop.api.other",
     ]  # fmt: skip
     assert impact.production_files == ["shop/api.py", "shop/cli.py"]
-    assert impact.chain_tests == ["tests/test_api.py", "tests/test_auth.py"]  # call it, directly or not
+    # closest first: test_auth calls verify_token itself, test_api reaches it through handle
+    assert impact.chain_tests == ["tests/test_auth.py", "tests/test_api.py"]
+    assert impact.chain_test_depths == {"tests/test_auth.py": 1, "tests/test_api.py": 2}
+    assert impact.direct_tests == ["tests/test_auth.py"]
     tests = [i for i in impact.items if i.is_test]
     assert {i.name for i in tests} == {"tests.test_auth.test_verify", "tests.test_api.test_handle"}
 
@@ -106,7 +109,7 @@ def test_production_and_tests_are_separated(session, repo_id) -> None:
 def test_tests_that_only_import_an_affected_file_are_listed_apart(session, repo_id) -> None:
     impact = symbol_impact(session, repo_id, sym(session, repo_id, "verify_token"), depth=2)
     assert impact.import_tests == ["tests/test_misc.py"]  # imports shop/auth.py but calls nothing
-    assert impact.tests_to_run == ["tests/test_api.py", "tests/test_auth.py", "tests/test_misc.py"]
+    assert impact.tests_to_run == ["tests/test_auth.py", "tests/test_api.py", "tests/test_misc.py"]
 
 
 def test_a_symbol_nobody_depends_on_has_no_impact(session, repo_id) -> None:
@@ -146,7 +149,9 @@ def test_file_impact_lists_dependents_through_other_files(session, repo_id) -> N
 
 def test_file_impact_collects_the_tests_that_import_it_directly_or_not(session, repo_id) -> None:
     impact = file_impact(session, repo_id, file(session, repo_id, "shop/auth.py"), depth=3)
-    assert impact.chain_tests == ["tests/test_api.py", "tests/test_auth.py", "tests/test_misc.py"]
+    # importing auth.py directly (distance 1) comes before importing it through api.py (2)
+    assert impact.chain_tests == ["tests/test_auth.py", "tests/test_misc.py", "tests/test_api.py"]
+    assert impact.direct_tests == ["tests/test_auth.py", "tests/test_misc.py"]
     assert impact.tests_to_run == impact.chain_tests and impact.import_tests == []
     shallow = file_impact(session, repo_id, file(session, repo_id, "shop/auth.py"), depth=1)
     assert shallow.chain_tests == ["tests/test_auth.py", "tests/test_misc.py"]  # test_api is 2 away
