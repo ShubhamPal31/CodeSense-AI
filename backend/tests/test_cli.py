@@ -346,3 +346,13 @@ def test_ask_understands_the_fullwidth_citation_style_some_models_use(auth_repo,
     out = capsys.readouterr().out
     assert "verify_token[1]." in out and "【" not in out
     assert "Sources cited:" in out and "auth.py:" in out and "warning" not in out
+
+
+def test_ask_a_graph_question_cites_the_exact_result(auth_repo, capsys, fake_llm) -> None:
+    fake_llm.replies = ["Nothing in the analysed code calls it [1]."]
+    main(["index", str(auth_repo)])
+    capsys.readouterr()
+    assert main(["ask", str(auth_repo), "Who calls verify_token?", "--show-sources"]) == 0
+    out = capsys.readouterr().out
+    assert "[1] (call-graph result)  Callers of auth.verify_token" in out
+    assert "No callers found." in out and "warning" not in out

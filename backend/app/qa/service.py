@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.indexing.vector_store import RepoVectors
 from app.llm.client import Completion, LLMClient, LLMContextTooLongError
+from app.qa.graph_facts import GraphFact, graph_facts
 from app.qa.prompt import Prompt, Source, build_prompt
 from app.retrieval.hybrid import QueryEmbedder, hybrid_search
 from app.retrieval.lexical import SearchHit
@@ -133,10 +134,11 @@ def ask(
         include_tests=include_tests,
     )
     hits = [h.hit for h in found]
-    if not hits:
+    facts = graph_facts(session, repo_id, question)  # exact "who calls X" answers, if asked
+    if not hits and not facts:
         return Answer(question, NOTHING_FOUND, citations=[], sources=[], no_context=True)
 
-    completion, used = _ask_model(llm, question, hits, max_context_chars, max_sources)
+    completion, used = _ask_model(llm, question, hits, facts, max_context_chars, max_sources)
     text, cited, invalid = link_citations(completion.text, used.sources)
     if invalid:
         logger.warning("The model cited sources that were not offered: %s", invalid)
@@ -154,21 +156,31 @@ def ask(
 
 
 def _ask_model(
-    llm: LLMClient, question: str, hits: Sequence[SearchHit], max_chars: int, max_sources: int
+    llm: LLMClient,
+    question: str,
+    hits: Sequence[SearchHit],
+    facts: Sequence[GraphFact],
+    max_chars: int,
+    max_sources: int,
 ) -> tuple[Completion, Prompt]:
     """Call the model; if the prompt is too large for it, retry once with half the context."""
-    prompt = build_prompt(question, hits, max_context_chars=max_chars, max_sources=max_sources)
+    prompt = build_prompt(
+        question, hits, facts=facts, max_context_chars=max_chars, max_sources=max_sources
+    )
     try:
         return llm.complete(prompt.messages), prompt
     except LLMContextTooLongError:
         # Halve what was actually sent, not the configured limits (which may be far larger)
-        sent_chars = sum(len(s.text) for s in prompt.sources)
-        max_chars = max(min(max_chars, sent_chars) // 2, 1)
-        max_sources = max(len(prompt.sources) // 2, 1)
+        # (graph facts are kept whole: they are small, exact, and the point of the question)
+        code = [s for s in prompt.sources if not s.is_fact]
+        max_chars = max(min(max_chars, sum(len(s.text) for s in code)) // 2, 1)
+        max_sources = max(len(code) // 2, 1)
         logger.warning(
             "Prompt too large for the model; retrying with %d characters, %d sources",
             max_chars,
             max_sources,
         )
-        prompt = build_prompt(question, hits, max_context_chars=max_chars, max_sources=max_sources)
+        prompt = build_prompt(
+            question, hits, facts=facts, max_context_chars=max_chars, max_sources=max_sources
+        )
         return llm.complete(prompt.messages), prompt

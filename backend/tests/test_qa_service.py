@@ -256,3 +256,54 @@ def test_vector_search_is_used_when_embeddings_are_given(session, repo_id, tmp_p
         store.close()
     assert embedder.query_calls == ["append an item to the shopping cart"]
     assert any(s.label == "shop.cart.add_item" for s in answer.sources)
+
+
+# --- graph questions ----------------------------------------------------------------------
+
+
+@pytest.fixture
+def calls_repo_id(session, tmp_path):
+    root = tmp_path / "calls"
+    (root / "shop").mkdir(parents=True)
+    (root / "shop" / "auth.py").write_bytes(b"def verify_token(token):\n    return token\n")
+    (root / "shop" / "api.py").write_bytes(
+        b"from shop.auth import verify_token\n\ndef handle(req):\n    verify_token(req.token)\n"
+    )
+    rid = scan_and_store(session, root).repo_id
+    analyse_repository(session, rid)
+    index_repository(session, rid)
+    return rid
+
+
+def test_a_who_calls_question_gets_the_exact_result_as_source_one(session, calls_repo_id) -> None:
+    llm = FakeLLM("It is called from handle at shop/api.py:4 [1].")
+    answer = ask(session, calls_repo_id, "Who calls verify_token?", llm)
+
+    user = llm.calls[0][1]["content"]
+    assert '<source id="1" kind="call-graph" name="Callers of shop.auth.verify_token">' in user
+    assert "shop.api.handle  (shop/api.py:4)" in user
+    assert 'path="shop/auth.py"' in user  # ordinary retrieved code follows the fact
+
+    assert answer.sources[0].is_fact and not answer.sources[1].is_fact
+    assert [c.citation for c in answer.citations] == ["(call-graph result)"]
+    assert answer.has_citations and answer.invalid_citations == []
+
+
+def test_ordinary_questions_get_no_graph_fact(session, calls_repo_id) -> None:
+    llm = FakeLLM("It returns the token [1].")
+    ask(session, calls_repo_id, "What does verify_token return?", llm)
+    assert 'kind="call-graph"' not in llm.calls[0][1]["content"]
+
+
+def test_graph_facts_survive_the_smaller_retry(session, calls_repo_id) -> None:
+    llm = FakeLLM(LLMContextTooLongError("too big"), "ok [1]")
+    ask(session, calls_repo_id, "Who calls verify_token?", llm)
+    assert len(llm.calls) == 2
+    assert all('kind="call-graph"' in call[1]["content"] for call in llm.calls)
+
+
+def test_a_graph_fact_is_enough_even_if_search_finds_nothing(session, calls_repo_id) -> None:
+    """Keyword search needs at least one matching word; the graph fact does not."""
+    llm = FakeLLM("Only handle calls it [1].")
+    answer = ask(session, calls_repo_id, "Who calls `verify_token`?", llm, max_sources=1, graph=0)
+    assert not answer.no_context and answer.sources[0].is_fact

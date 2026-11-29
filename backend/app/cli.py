@@ -5,7 +5,9 @@
     python -m app.cli index <path>            scan + parse + chunk + embed (--no-embed: skip last)
     python -m app.cli search <path> "text"    hybrid (or keyword) search over the indexed chunks
     python -m app.cli ask <path> "question"   answer with citations (needs a configured model)
-    python -m app.cli eval <path>           recall@k / MRR of each search system on eval/golden.json
+    python -m app.cli callers|callees|flow <path> <name>    call graph (see app/graph_cli.py)
+    python -m app.cli imports|dependents <path> <file>      file dependencies
+    python -m app.cli eval <path>         recall@k / MRR of each search system on eval/golden.json
 """
 
 import argparse
@@ -14,6 +16,7 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session
 
+from app import graph_cli
 from app.analysis.queries import count_chunks, find_repository, list_symbols
 from app.config import Settings, get_settings
 from app.core.logging import setup_logging
@@ -91,6 +94,8 @@ def _build_parser() -> argparse.ArgumentParser:
     ask_cmd.add_argument(
         "--include-tests", action="store_true", help="Don't rank test files below source files"
     )
+
+    graph_cli.add_parsers(sub)
 
     ev = sub.add_parser("eval", help="Measure search quality on a golden question set")
     ev.add_argument("path", help="Path to the (already indexed) repository root")
@@ -345,6 +350,11 @@ def main(argv: list[str] | None = None) -> int:
                     print("error: nothing is indexed yet; run `index` first", file=sys.stderr)
                     return 2
                 return _eval(session, settings, repo.id, args)
+            elif args.command in graph_cli.GRAPH_COMMANDS:
+                if count_chunks(session, repo.id) == 0:  # same "not indexed" check as the others
+                    print("error: nothing is indexed yet; run `index` first", file=sys.stderr)
+                    return 2
+                return graph_cli.handle(session, repo.id, args)
             elif args.command in ("search", "ask"):
                 if count_chunks(session, repo.id) == 0:
                     print("error: nothing is indexed yet; run `index` first", file=sys.stderr)
