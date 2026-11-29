@@ -333,3 +333,13 @@ def test_ordinary_questions_keep_the_full_context(session, many_repo_id) -> None
     answer = ask(session, many_repo_id, "common alpha", FakeLLM("ok [1]"), max_sources=8, graph=0)
     assert not any(s.is_fact for s in answer.sources)
     assert len(answer.sources) >= 6
+
+
+def test_a_what_would_break_question_gets_the_impact_report_as_source_one(session, calls_repo_id) -> None:
+    llm = FakeLLM("The handler is affected; no tests cover it [1].")
+    answer = ask(session, calls_repo_id, "What would break if I change verify_token?", llm)
+    user = llm.calls[0][1]["content"]
+    assert '<source id="1" kind="impact-report" name="Impact of changing shop.auth.verify_token">' in user
+    assert "Directly (call or use it):" in user and "shop.api.handle" in user
+    assert answer.sources[0].is_fact and [c.citation for c in answer.citations] == ["(impact-report result)"]
+    assert len([s for s in answer.sources if not s.is_fact]) <= 3  # the report is the answer

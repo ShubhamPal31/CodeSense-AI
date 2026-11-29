@@ -28,13 +28,13 @@ from app.db.models import File, Symbol
 from app.evaluation.harness import GoldenSetError
 from app.qa.graph_facts import GraphFact, graph_facts
 
-KINDS = ("call-graph", "import-graph", "none")
+KINDS = ("call-graph", "import-graph", "impact-report", "none")
 
 
 @dataclass(frozen=True)
 class GraphGolden:
     question: str
-    kind: str  # call-graph | import-graph | none
+    kind: str  # call-graph | import-graph | impact-report | none
     expected: tuple[str, ...]  # symbols or files the answer must list (empty for "none")
 
 

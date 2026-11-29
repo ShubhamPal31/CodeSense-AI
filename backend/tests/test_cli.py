@@ -356,3 +356,12 @@ def test_ask_a_graph_question_cites_the_exact_result(auth_repo, capsys, fake_llm
     out = capsys.readouterr().out
     assert "[1] (call-graph result)  Callers of auth.verify_token" in out
     assert "No callers found." in out and "warning" not in out
+
+
+def test_ask_an_impact_question_cites_the_impact_report(auth_repo, capsys, fake_llm) -> None:
+    fake_llm.replies = ["Nothing in the analysed code depends on it [1]."]
+    main(["index", str(auth_repo)])
+    capsys.readouterr()
+    assert main(["ask", str(auth_repo), "What would break if I change verify_token?"]) == 0
+    out = capsys.readouterr().out
+    assert "[1] (impact-report result)  Impact of changing auth.verify_token" in out and "warning" not in out

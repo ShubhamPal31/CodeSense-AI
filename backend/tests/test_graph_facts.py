@@ -28,8 +28,13 @@ from app.qa.graph_facts import detect_intents, graph_facts
         ("What depends on shop/auth.py?", ["dependents"]),
         ("Which files import shop.auth?", ["dependents"]),
         ("who imports auth.py", ["dependents"]),
-        ("What would break if I change auth.py?", ["dependents"]),
-        ("What is the impact of changing shop/auth.py?", ["dependents"]),
+        ("What would break if I change auth.py?", ["impact"]),
+        ("What is the impact of changing shop/auth.py?", ["impact"]),
+        ("What happens if I rename verify_token?", ["impact"]),
+        ("Is it safe to change handle?", ["impact"]),
+        ("What is the blast radius of handle?", ["impact"]),
+        ("Which tests should I run after changing auth.py?", ["impact"]),
+        ("What would you change about it?", []),  # not about the impact of a change
         ("What does shop/api.py import?", ["imports"]),
         ("What files does api.py depend on?", ["imports"]),
         ("dependencies of shop/api.py", ["imports"]),
@@ -139,7 +144,7 @@ def test_dependents_question_names_files_and_counts_omitted_tests(session, repo_
         "Which files import shop.auth?",  # dotted module name
         "who imports auth.py",  # end of a path
         "What depends on the auth module?",  # plain word: tries 'auth' then 'auth.py'
-        "What would break if I change `shop/auth.py`?",  # backticked
+        "Who imports `shop/auth.py`?",  # backticked
     ],
 )
 def test_a_file_can_be_named_in_several_ways(session, repo_id, question) -> None:

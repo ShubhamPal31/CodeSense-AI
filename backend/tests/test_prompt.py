@@ -178,3 +178,8 @@ def test_fact_text_cannot_break_out_of_its_fence() -> None:
 def test_the_system_prompt_explains_how_to_use_graph_facts() -> None:
     assert "call-graph" in SYSTEM_PROMPT and "exact result" in SYSTEM_PROMPT.lower()
     assert "path:line" in SYSTEM_PROMPT
+
+
+def test_the_system_prompt_explains_the_impact_report() -> None:
+    assert "impact-report" in SYSTEM_PROMPT and "tests to run" in SYSTEM_PROMPT
+    assert "do not predict failures" in SYSTEM_PROMPT.lower()

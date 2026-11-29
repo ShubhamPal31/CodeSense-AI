@@ -251,5 +251,6 @@ def test_the_real_graph_golden_file_names_things_that_exist_in_this_project(sess
     repo = scan_and_store(session, backend).repo_id
     analyse_repository(session, repo)
     entries = load_graph_golden(DEFAULT_GRAPH_GOLDEN)
-    assert len(entries) >= 12 and {e.kind for e in entries} == {"call-graph", "import-graph", "none"}
+    assert len(entries) >= 12
+    assert {e.kind for e in entries} == {"call-graph", "import-graph", "impact-report", "none"}
     assert unknown_graph_names(session, repo, entries) == []

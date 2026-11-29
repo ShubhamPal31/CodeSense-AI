@@ -1,4 +1,4 @@
-"""Exact answers for "who calls X" and "what depends on Y" questions.
+"""Exact answers for "who calls X", "what depends on Y" and "what breaks if I change Z" questions.
 
 Search finds code that *mentions* a name; it cannot list every caller. The call graph can.
 This module spots such questions, looks the named function or file up in the analysis tables
@@ -18,10 +18,12 @@ from sqlalchemy.orm import Session
 
 from app.analysis.dependencies import FileRef, find_files, imports_of, trace_files
 from app.analysis.graph import SymbolRef, edges_of, find_symbols, trace
+from app.analysis.impact import DEFAULT_DEPTH, file_impact, find_targets, symbol_impact
+from app.analysis.impact_render import render_impact
 from app.analysis.render import render_call_trace, render_file_trace
 from app.retrieval.lexical import _STOPWORDS
 
-Intent = Literal["callers", "callees", "flow", "dependents", "imports"]
+Intent = Literal["callers", "callees", "flow", "dependents", "imports", "impact"]
 
 _W = r"(?:\w+\s+){0,3}"  # up to three filler words: "which public functions"
 # Order matters: the first matching intent wins for a given phrase, so the more specific
@@ -63,12 +65,23 @@ _PATTERNS: list[tuple[Intent, re.Pattern[str]]] = [
         ),
     ),
     (
+        "impact",
+        re.compile(
+            r"\b(?:what|which)\s+(?:would|will|could|might|else)\s+(?:break|fail|be\s+affected|be\s+impacted)\b"
+            r"|\bwhat\s+breaks\b"
+            r"|\bwhat\s+happens\s+if\s+(?:i\s+|we\s+)?(?:change|modify|edit|remove|delete|rename)\b"
+            r"|\bimpact\s+of\s+(?:changing|modifying|editing|removing|deleting|renaming)\b"
+            r"|\bblast\s+radius\b|\bchange\s+impact\b"
+            r"|\b(?:is\s+it\s+)?safe\s+to\s+(?:change|modify|edit|remove|delete|rename)\b"
+            r"|\bwhich\s+tests?\s+(?:should|do|to)\s+(?:i\s+|we\s+)?(?:run|rerun)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
         "dependents",
         re.compile(
             rf"\b(?:what|which)\s+{_W}(?:depends?|relies|rely)\s+on\b"
             rf"|\bwho\s+imports\b|\b(?:what|which)\s+{_W}imports?\b|\bimported\s+by\b"
-            r"|\b(?:what|which)\s+(?:would|will|could)\s+(?:break|be\s+affected|be\s+impacted)\b"
-            r"|\bimpact\s+of\s+(?:changing|modifying|editing|removing)\b"
             r"|\bdependents?\s+of\b",
             re.IGNORECASE,
         ),
@@ -83,7 +96,8 @@ _PHRASE_WORDS = frozenset(
         *("import", "imports", "imported", "depend", "depends", "dependent", "dependents"),
         *("dependencies", "flow", "chain", "tree", "trace", "walk", "through", "break"),
         *("affected", "impacted", "impact", "changing", "modifying", "editing", "removing"),
-        *("module", "modules", "package"),
+        *("module", "modules", "package", "safe", "blast", "radius", "rename", "renaming"),
+        *("change", "changes", "fail", "breaks", "happens", "tests", "run", "rerun"),
     }
 )
 _BACKTICKED = re.compile(r"`([\w./-]+)`")
@@ -94,7 +108,9 @@ _HUMP = re.compile(r"[a-z0-9][A-Z]")
 
 MAX_FACTS = 2
 _MAX_CANDIDATES_SHOWN = 6
-_DEFAULT_DEPTH: dict[Intent, int] = {"callers": 1, "callees": 1, "flow": 3, "dependents": 2, "imports": 1}
+_DEFAULT_DEPTH: dict[Intent, int] = {
+    "callers": 1, "callees": 1, "flow": 3, "dependents": 2, "imports": 1, "impact": DEFAULT_DEPTH,
+}  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -222,6 +238,38 @@ def _file_fact(session: Session, repo_id: int, intent: Intent, question: str) ->
     return GraphFact(title, "import-graph", _exact(text), items)
 
 
+def _impact_target(session: Session, repo_id: int, question: str):
+    """The function, class or file a "what would break" question is about."""
+    for name in _name_candidates(question, files=True):
+        found = find_targets(session, repo_id, name, limit=_MAX_CANDIDATES_SHOWN + 1)
+        if not found and "." not in name and "/" not in name:
+            found = find_targets(session, repo_id, f"{name}.py", limit=_MAX_CANDIDATES_SHOWN + 1)
+        if found:
+            return found
+    return []
+
+
+def _impact_fact(session: Session, repo_id: int, question: str) -> GraphFact | None:
+    targets = _impact_target(session, repo_id, question)
+    if not targets:
+        return None
+    if len(targets) > 1:
+        shown = targets[:_MAX_CANDIDATES_SHOWN]
+        lines = [
+            t.path if isinstance(t, FileRef) else f"{t.qualified_name}  ({t.location})" for t in shown
+        ]
+        return _ambiguous("Ambiguous name", "impact-report", lines, len(targets) > len(shown))
+    (target,) = targets
+    if isinstance(target, FileRef):
+        impact = file_impact(session, repo_id, target, depth=DEFAULT_DEPTH)
+    else:
+        impact = symbol_impact(session, repo_id, target, depth=DEFAULT_DEPTH)
+    items = tuple(dict.fromkeys(i.name for i in impact.production))
+    return GraphFact(
+        f"Impact of changing {impact.target}", "impact-report", _exact(render_impact(impact)), items
+    )
+
+
 def _exact(text: str) -> str:
     return (
         "EXACT RESULT of static analysis of the repository (every call or import it could find; "
@@ -239,6 +287,8 @@ def graph_facts(
             break
         if intent in ("callers", "callees", "flow"):
             fact = _call_fact(session, repo_id, intent, question)
+        elif intent == "impact":
+            fact = _impact_fact(session, repo_id, question)
         else:
             fact = _file_fact(session, repo_id, intent, question)
         if fact is not None and all(f.title != fact.title for f in facts):
