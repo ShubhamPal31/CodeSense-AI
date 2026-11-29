@@ -36,6 +36,20 @@ def resolve_within(root: Path, relative: str | Path) -> Path:
     return candidate
 
 
+_TEST_DIRS = frozenset({"test", "tests", "__tests__", "spec", "specs"})
+
+
+def is_test_path(path: str) -> bool:
+    """Whether a repo-relative path ('/' separators) is a test file, by naming convention."""
+    *folders, name = path.lower().split("/")
+    return (
+        any(part in _TEST_DIRS for part in folders)
+        or name == "conftest.py"
+        or name.startswith("test_")
+        or name.rsplit(".", 1)[0].endswith(("_test", ".test", ".spec"))
+    )
+
+
 def to_relative_posix(root: Path, path: Path) -> str:
     """Repo-relative path with '/' separators, the form stored in the database."""
     return path.relative_to(root).as_posix()

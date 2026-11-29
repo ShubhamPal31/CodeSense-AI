@@ -141,6 +141,32 @@ def test_nearest_to_root_wins_over_a_deeply_buried_namesake() -> None:
     assert resolve("tests/test_x.py", "flask", "Flask", 0, paths) == "src/flask/__init__.py"
 
 
+def test_a_project_module_named_like_the_stdlib_does_not_capture_stdlib_imports() -> None:
+    """`import logging` in a project that has app/core/logging.py means the standard library."""
+    paths = ["app/core/logging.py", "app/core/paths.py", "app/service.py"]
+    assert resolve("app/service.py", "logging", None, 0, paths) is None
+    assert resolve("app/service.py", "logging", "getLogger", 0, paths) is None
+    assert resolve("app/service.py", "json", None, 0, ["app/utils/json.py", "app/service.py"]) is None
+
+
+def test_the_project_module_itself_is_still_reachable() -> None:
+    paths = ["app/core/logging.py", "app/service.py", "app/core/__init__.py"]
+    assert resolve("app/service.py", "app.core.logging", None, 0, paths) == "app/core/logging.py"
+    assert resolve("app/service.py", "core.logging", None, 0, paths) == "app/core/logging.py"  # src-style
+    assert resolve("app/core/other.py", "logging", None, 1, paths) == "app/core/logging.py"  # relative
+
+
+def test_a_stdlib_named_file_at_the_repository_root_still_shadows_the_stdlib() -> None:
+    assert resolve("main.py", "logging", None, 0, ["logging.py", "main.py"]) == "logging.py"
+
+
+def test_src_layout_still_works_for_non_stdlib_names_even_with_a_stdlib_sibling() -> None:
+    paths = ["src/flask/__init__.py", "src/flask/logging.py", "tests/test_x.py"]
+    assert resolve("tests/test_x.py", "flask", None, 0, paths) == "src/flask/__init__.py"
+    assert resolve("tests/test_x.py", "flask.logging", None, 0, paths) == "src/flask/logging.py"
+    assert resolve("tests/test_x.py", "logging", None, 0, paths) is None
+
+
 def test_equally_near_namesakes_stay_ambiguous() -> None:
     paths = ["src/util.py", "lib/util.py", "main.py"]
     assert resolve("main.py", "util", None, 0, paths) is None

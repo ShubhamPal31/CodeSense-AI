@@ -4,6 +4,7 @@ Resolution is deliberately conservative: when a target is stdlib, third-party or
 ambiguous, we return None rather than guess.
 """
 
+import sys
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -88,10 +89,15 @@ class ModuleIndex:
         # For every dotted suffix of a module name ('src.flask.app' -> 'flask.app', 'app'),
         # remember which files it could mean and how many leading directories it skips.
         # This is what lets `import flask` find `src/flask/__init__.py` in a `src/` layout.
+        # A suffix that starts with a standard-library name is never offered: `import logging`
+        # means the standard library, not `app/core/logging.py`. (A file at the repository root,
+        # skipped == 0, is still found by exact name: there it really would shadow the stdlib.)
         candidates: dict[str, dict[str, int]] = defaultdict(dict)
         for name, path in self._exact.items():
             parts = name.split(".")
             for skipped in range(len(parts)):
+                if skipped and parts[skipped] in sys.stdlib_module_names:
+                    continue
                 candidates[".".join(parts[skipped:])][path] = skipped
         self._unique_suffix = {
             suffix: pick for suffix, found in candidates.items() if (pick := self._pick(found))

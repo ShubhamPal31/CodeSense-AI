@@ -18,6 +18,7 @@ from typing import Literal, Protocol
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from app.core.paths import is_test_path
 from app.db.models import Chunk, File, Reference, Symbol
 from app.indexing.vector_store import RepoVectors
 from app.retrieval.lexical import _STOPWORDS, SearchHit, lexical_search
@@ -29,20 +30,8 @@ _GRAPH_SEEDS = 5  # how many top results are expanded
 _TRUSTED = ("high", "medium")  # reference confidence worth following
 
 TEST_PENALTY = 0.5  # test chunks keep this share of their fused score
-_TEST_DIRS = frozenset({"test", "tests", "__tests__", "spec", "specs"})
 
 Mode = Literal["hybrid", "lexical", "vector"]
-
-
-def is_test_path(path: str) -> bool:
-    """Whether a repo-relative path ('/' separators) is a test file, by naming convention."""
-    *folders, name = path.lower().split("/")
-    return (
-        any(part in _TEST_DIRS for part in folders)
-        or name == "conftest.py"
-        or name.startswith("test_")
-        or name.rsplit(".", 1)[0].endswith(("_test", ".test", ".spec"))
-    )
 
 
 class QueryEmbedder(Protocol):
