@@ -168,8 +168,14 @@ def test_src_layout_still_works_for_non_stdlib_names_even_with_a_stdlib_sibling(
 
 
 def test_equally_near_namesakes_stay_ambiguous() -> None:
-    paths = ["src/util.py", "lib/util.py", "main.py"]
+    paths = ["pkg/util.py", "lib/util.py", "main.py"]
     assert resolve("main.py", "util", None, 0, paths) is None
+
+
+def test_in_a_src_layout_src_is_the_import_root_so_its_file_is_exact() -> None:
+    # `import util` with src/util.py present means src/util.py: src is where packages live
+    paths = ["src/util.py", "lib/util.py", "main.py"]
+    assert resolve("main.py", "util", None, 0, paths) == "src/util.py"
 
 
 def test_namesakes_both_deep_stay_ambiguous() -> None:
