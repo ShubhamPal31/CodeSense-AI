@@ -73,7 +73,11 @@ Confidence = Literal["high", "medium", "low"]
 def _guard(root: Path) -> None:
     """Refuse any folder outside CODESENSE_API_ALLOWED_ROOTS. Paths are already resolved, so a
     symlink that points outside an allowed folder is refused too."""
-    allowed = [Path(p).expanduser().resolve() for p in get_settings().api_allowed_roots]
+    try:
+        listed = get_settings().allowed_roots()
+    except ValueError as exc:  # a malformed setting is a configuration problem, not a request error
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    allowed = [p.expanduser().resolve() for p in listed]
     if not any(root.is_relative_to(a) for a in allowed):
         raise HTTPException(
             status_code=403,

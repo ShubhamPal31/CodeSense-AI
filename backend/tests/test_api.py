@@ -238,3 +238,10 @@ def test_an_oversized_request_is_refused_before_it_is_read(client, root) -> None
 
 def test_a_normal_sized_request_is_not_affected_by_the_limit(client, root) -> None:
     assert client.post("/index", json={"root": str(root)}).status_code == 200
+
+
+def test_a_malformed_allowed_list_is_a_503_and_does_not_stop_the_app(client, root, monkeypatch) -> None:
+    monkeypatch.setenv("CODESENSE_API_ALLOWED_ROOTS", "not a list")
+    response = client.post("/index", json={"root": str(root)})
+    assert response.status_code == 503 and "JSON list" in response.json()["detail"]
+    assert client.get("/health").json() == {"status": "ok"}  # the rest of the app still answers

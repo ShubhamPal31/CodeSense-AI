@@ -3,6 +3,7 @@
 No secrets live in code. Everything here has a safe local default.
 """
 
+import json
 from pathlib import Path
 
 from pydantic import SecretStr
@@ -38,9 +39,24 @@ class Settings(BaseSettings):
     # smaller prompt is also faster and more focused. About 4 characters make a token.
     qa_max_context_chars: int = 12000
     qa_max_sources: int = 8
-    # The HTTP API may only index folders inside these (a JSON list of paths in the environment).
-    # Empty means the API refuses every folder until one is listed. The command line is not limited.
-    api_allowed_roots: list[Path] = []
+    # The HTTP API may only index folders inside these: a JSON list of paths, for example
+    # ["/Users/you/Desktop/CodeSense-AI"]. Empty means the API refuses every folder. It is read as
+    # text and checked only when the API is used, so a bad value never stops the command line.
+    api_allowed_roots: str = ""
+
+    def allowed_roots(self) -> list[Path]:
+        raw = self.api_allowed_roots.strip()
+        if not raw:
+            return []
+        try:
+            items = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f'CODESENSE_API_ALLOWED_ROOTS must be a JSON list of folders, like ["/path"]: {exc}'
+            ) from exc
+        if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
+            raise ValueError('CODESENSE_API_ALLOWED_ROOTS must be a JSON list of folder paths, like ["/path"]')
+        return [Path(i) for i in items]
 
 
 def get_settings() -> Settings:
