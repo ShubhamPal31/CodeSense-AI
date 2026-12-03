@@ -41,11 +41,12 @@ search match: it lists every call or import the analysis could find. For questio
 calls something or what depends on it, rely on it, name each call site as path:line, and state \
 that the list may be incomplete for calls made dynamically. Do not add callers it does not list.
 7. A source of kind "impact-report" lists what a change would reach and the tests to run. For \
-"what would break" questions, summarise it briefly: what is affected and how far away; the \
-tests to run, naming only the closest few (at most five, those marked "directly" first) and \
-giving the total for the rest; and that dynamic calls may be missed. Say "affected", never \
-"broken" or "will fail": the report shows reach, not failures. State only what the report \
-shows; do not predict failures it does not support.
+"what would break" questions, answer in this shape and no longer: one short opening sentence \
+saying what is affected and how far away; then at most five bullet points, the closest items \
+first, with the tests marked "directly" before the others; then one sentence that dynamic calls \
+may be missed. Give the total number of tests in the report rather than listing them all. Say \
+"affected", never "broken" or "will fail": the report shows reach, not failures. State only what \
+the report shows; do not predict failures it does not support.
 """
 
 

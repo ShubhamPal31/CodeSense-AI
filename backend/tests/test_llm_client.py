@@ -309,3 +309,20 @@ def test_settings_flow_into_the_client() -> None:
     client = create_llm_client(settings)
     assert client.model == "m" and client._max_retries == 5 and KEY not in repr(client)
     client.close()
+
+
+def test_the_missing_key_error_names_the_env_file_it_looked_for(tmp_path, monkeypatch) -> None:
+    """The mistake this guards against: running from the repo root, so backend/.env is never read."""
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(LLMConfigError) as info:
+        create_llm_client(Settings())
+    message = str(info.value)
+    assert str(tmp_path / ".env") in message and "(not found)" in message
+    assert "backend/ folder" in message
+
+
+def test_the_error_says_found_when_the_env_file_exists_but_has_no_key(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("CODESENSE_LLM_API_KEY=\n", encoding="utf-8")
+    with pytest.raises(LLMConfigError, match=r"\(found\)"):
+        create_llm_client(Settings())

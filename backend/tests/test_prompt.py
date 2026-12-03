@@ -188,4 +188,5 @@ def test_the_system_prompt_explains_the_impact_report() -> None:
 def test_the_impact_rule_asks_for_a_short_non_alarmist_summary() -> None:
     text = SYSTEM_PROMPT.lower()
     assert 'say "affected", never "broken"' in text
-    assert "at most five" in text and "giving the total" in text
+    assert "at most five bullet points" in text and "give the total number of tests" in text
+    assert "one short opening sentence" in text
