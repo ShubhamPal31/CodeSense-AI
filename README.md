@@ -1,17 +1,168 @@
 # CodeSense AI
 
-Local-first codebase intelligence: ask questions about a repository and get answers
-grounded in real source code, with file and line references. No paid APIs.
+Local-first codebase intelligence. Ask questions about a repository and get answers grounded
+in its source code, with file and line citations. Ask "who calls this?", "what depends on this
+file?" or "what would break if I change it?" and get exact answers from the code's structure.
 
-## Dev setup (backend)
+No paid services. Embeddings run locally through Ollama. Answers use a free-tier hosted model
+(Groq by default). Decisions are recorded in [`docs/adr/`](docs/adr/).
+
+## Setup
+
+Run everything from the `backend/` folder. The app reads `.env` from the folder you run it in.
+
+### macOS
+
+```bash
+cd CodeSense-AI/backend
+python3.12 -m venv .venv          # Python 3.12 or newer
+source .venv/bin/activate
+pip install -e ".[dev]"
+python -m pytest -q
+```
+
+### Windows (PowerShell)
 
 ```powershell
-cd backend
+cd CodeSense-AI\backend
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
-pytest
-uvicorn app.main:app --reload
+python -m pytest -q
 ```
 
-Architecture decisions live in `docs/adr/`.
+### Optional: local embeddings and hosted answers
+
+1. **Embeddings (Ollama).** Install Ollama, then:
+   ```bash
+   ollama pull nomic-embed-text
+   ```
+   Keep Ollama running when you index with embeddings.
+2. **Answers (Groq).** Create a free key at https://console.groq.com, then:
+   ```bash
+   cp .env.example .env
+   ```
+   Open `.env` and put your key after `CODESENSE_LLM_API_KEY=`. The file is git-ignored.
+   Never commit it or paste it anywhere.
+
+## Using the command line
+
+```bash
+python -m app.cli index <repo>              # scan, analyse, chunk, embed (--no-embed to skip embedding)
+python -m app.cli search <repo> "question"  # hybrid search (keyword only without embeddings)
+python -m app.cli ask <repo> "question"     # answer with citations (uses the hosted model)
+python -m app.cli callers <repo> <name>     # who calls a function, method or class
+python -m app.cli callees <repo> <name>     # what it calls
+python -m app.cli flow <repo> <name>        # the call tree below it
+python -m app.cli imports <repo> <file>     # what a file imports
+python -m app.cli dependents <repo> <file>  # which files import it, directly or through others
+python -m app.cli impact <repo> <name>      # what a change reaches, and the tests to run
+python -m app.cli eval <repo>               # search quality on the golden questions
+python -m app.cli eval-graph <repo>         # call-graph and impact answers against known truth
+```
+
+`<repo>` is a folder path. `<name>` can be a full name (`app.core.paths.resolve_within`) or
+its end (`resolve_within`). A file can be named by path, end of path or dotted module.
+Ambiguous names list the candidates.
+
+Index a repository once, then ask as often as you like. Re-running `index` only redoes the
+files that changed. Commands other than `index` need the repository to be indexed first.
+
+## Running the HTTP API
+
+```bash
+uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Open http://127.0.0.1:8000/docs for the interactive list of endpoints. They mirror the
+commands: `POST /index`, `GET /search`, `POST /ask`, `GET /callers`, `GET /impact`.
+
+Keep `--host 127.0.0.1`. The API has **no authentication** yet, so it must not be reachable
+from other machines.
+
+The API only works with folders on an allowlist. Set it in `backend/.env`:
+
+```
+CODESENSE_API_ALLOWED_ROOTS=["/Users/you/Desktop/CodeSense-AI"]
+```
+
+The default is an empty list, which refuses every folder. The command line is not limited by
+this setting.
+
+## Settings
+
+Every setting can be set in the environment or in `backend/.env`, with the `CODESENSE_` prefix.
+See `backend/.env.example` for the common ones.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `CODESENSE_DATA_DIR` | `data` | Where the database and vector store are kept |
+| `CODESENSE_OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama address for embeddings |
+| `CODESENSE_EMBEDDING_MODEL` | `nomic-embed-text` | Embedding model |
+| `CODESENSE_LLM_API_KEY` | none | Key for the hosted model. Required for `ask` |
+| `CODESENSE_LLM_BASE_URL` | Groq's endpoint | Any OpenAI-compatible endpoint, for example `http://localhost:11434/v1` |
+| `CODESENSE_LLM_MODEL` | a Groq model | Model name; check the provider's current free list |
+| `CODESENSE_API_ALLOWED_ROOTS` | `[]` | Folders the API may use |
+
+## Data and upgrades
+
+The database and the vector store live in `backend/data/`. There are no migrations yet, so
+after a change to the database layout, delete the old data and index again:
+
+```bash
+rm -rf backend/data/codesense.db backend/data/chroma
+```
+
+## Known limits
+
+- **Python is analysed in depth.** Functions, classes, calls, imports and inheritance are
+  extracted for Python only. Other files (JavaScript, TypeScript, Markdown, YAML, TOML) are
+  searchable as text but have no call graph.
+- **Dynamic calls are missed.** Calls made through variables, `getattr`, callbacks, decorators
+  applied at runtime, or `importlib` are not linked. Every graph answer says so.
+- **Graph answers are only as good as the resolver.** Links are shown with a confidence
+  (`high`, `medium`, `low`). Standard-library and third-party calls have no target in the
+  repository.
+- **Citations are checked, meaning is not.** The app checks that each citation points at a
+  real source it sent. It cannot check that the source supports the claim. Read the cited
+  code before relying on an answer.
+- **Search is measured on one small golden set.** The 28 questions and 16 graph questions
+  describe this project's own code, and some search fixes were chosen by looking at them. Real
+  accuracy on other code is likely lower. The current numbers are in
+  [`docs/adr/0003-retrieval-design.md`](docs/adr/0003-retrieval-design.md).
+- **Hosted answers send code to a third party.** `ask` sends the retrieved code to the hosted
+  model. Use it only on code you are happy to share. Free tiers have rate limits; a long wait
+  is reported with the time to wait.
+- **Embeddings need Ollama.** Without it, `index` still builds the keyword and call-graph
+  indexes, and `search` and `ask` fall back to keyword search.
+- **Single user, single machine.** SQLite and the local vector store are not designed for
+  concurrent writers or several users.
+- **The API is for localhost only** and has no authentication.
+
+## Project layout
+
+```
+backend/app/
+  ingestion/     scanning files, hashing, ignore rules
+  parsing/       Tree-sitter extraction and call-reference resolution (Python)
+  analysis/      call graph, import graph, impact analysis and their reports
+  indexing/      chunking, embeddings, the Chroma vector store
+  retrieval/     keyword, symbol and hybrid search
+  qa/            prompts, citation checking, graph facts for answers
+  llm/           the hosted-model client (OpenAI-compatible, with retries)
+  evaluation/    golden-set evaluations
+  api/           the HTTP API
+  cli.py         the command line
+eval/            golden question sets (search and graph)
+docs/adr/        architecture decision records
+```
+
+## Tests
+
+```bash
+cd backend
+python -m pytest -q
+python -m ruff check .
+```
+
+The tests use fake embedding and language models, so they need neither Ollama nor an API key.
