@@ -15,7 +15,10 @@ def by_name(symbols):
 
 def test_module_name_from_path() -> None:
     assert module_name_from_path("shop/cart.py") == "shop.cart"
-    assert module_name_from_path("src/shop/__init__.py") == "src.shop"
+    assert module_name_from_path("src/shop/__init__.py") == "shop"  # src layout: no src. prefix
+    assert module_name_from_path("src/shop/cart.py") == "shop.cart"
+    assert module_name_from_path("src/__init__.py") == "src"  # a package really named src
+    assert module_name_from_path("app/src/tools.py") == "app.src.tools"  # only a leading src
     assert module_name_from_path("main.py") == "main"
 
 

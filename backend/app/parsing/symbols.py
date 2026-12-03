@@ -24,10 +24,15 @@ class ExtractedSymbol:
 
 
 def module_name_from_path(path: str) -> str:
-    """'src/shop/cart.py' -> 'src.shop.cart'; 'shop/__init__.py' -> 'shop'."""
+    """'src/shop/cart.py' -> 'shop.cart'; 'shop/__init__.py' -> 'shop'.
+
+    A leading 'src' folder is the "src layout" (the package sits inside it), so it is not part
+    of the import name. A file named exactly 'src/__init__.py' keeps its name."""
     parts = list(PurePosixPath(path).with_suffix("").parts)
     if parts and parts[-1] == "__init__":
         parts.pop()
+    if len(parts) > 1 and parts[0] == "src":
+        parts = parts[1:]
     return ".".join(parts)
 
 

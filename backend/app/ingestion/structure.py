@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 # Bump whenever the extractors in app/parsing change what they store (new reference forms,
 # different names, ...). Files parsed under an older version are re-parsed on the next scan,
 # even if their content did not change.
-ANALYSIS_VERSION = 2
+ANALYSIS_VERSION = 3  # 3: module names drop a leading src/ folder, so stored names must be redone
 
 
 def parse_key(content_hash: str) -> str:
