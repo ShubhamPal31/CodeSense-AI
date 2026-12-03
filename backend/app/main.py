@@ -2,6 +2,7 @@ import logging
 
 from fastapi import FastAPI
 
+from app.api.routes import router
 from app.config import get_settings
 from app.core.logging import setup_logging
 
@@ -18,6 +19,7 @@ def create_app() -> FastAPI:
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    app.include_router(router)
     logger.info("CodeSense AI app created")
     return app
 
