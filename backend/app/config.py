@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     # smaller prompt is also faster and more focused. About 4 characters make a token.
     qa_max_context_chars: int = 12000
     qa_max_sources: int = 8
+    # The HTTP API may only index folders inside these (a JSON list of paths in the environment).
+    # Empty means the API refuses every folder until one is listed. The command line is not limited.
+    api_allowed_roots: list[Path] = []
 
 
 def get_settings() -> Settings:

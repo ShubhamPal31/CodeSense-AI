@@ -70,11 +70,24 @@ Confidence = Literal["high", "medium", "low"]
 # --- lookups shared by the endpoints ------------------------------------------------------
 
 
+def _guard(root: Path) -> None:
+    """Refuse any folder outside CODESENSE_API_ALLOWED_ROOTS. Paths are already resolved, so a
+    symlink that points outside an allowed folder is refused too."""
+    allowed = [Path(p).expanduser().resolve() for p in get_settings().api_allowed_roots]
+    if not any(root.is_relative_to(a) for a in allowed):
+        raise HTTPException(
+            status_code=403,
+            detail="This folder is not on the API's allowed list (CODESENSE_API_ALLOWED_ROOTS)",
+        )
+
+
 def _checked_root(path: str) -> Path:
     try:
-        return resolve_repo_root(path)
+        root = resolve_repo_root(path)
     except PathSecurityError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _guard(root)
+    return root
 
 
 def _indexed_repo(session: Session, path: str) -> Repository:
@@ -137,6 +150,7 @@ class IndexRequest(BaseModel):
 @router.post("/index")
 def index_route(body: IndexRequest, session: SessionDep, settings: SettingsDep) -> dict[str, Any]:
     """Scan, analyse and chunk a repository; optionally embed it too."""
+    _guard(_checked_root(body.root))
     try:
         scan = scan_and_store(session, body.root)
     except (PathSecurityError, ScanLimitError) as exc:

@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -26,6 +27,7 @@ FILES = {
 def fakes(tmp_path, monkeypatch):
     """No test reaches Ollama or a hosted model. Tests script `fakes.llm.replies` as needed."""
     monkeypatch.setenv("CODESENSE_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("CODESENSE_API_ALLOWED_ROOTS", json.dumps([str(tmp_path / "shop")]))
     embedder, llm = FakeEmbedder(), FakeLLM()
     monkeypatch.setattr("app.cli.create_embedder", lambda settings: embedder)
     monkeypatch.setattr("app.api.routes.create_embedder", lambda settings: embedder)
@@ -187,3 +189,52 @@ def test_ask_before_indexing_is_404(client, root) -> None:
     response = client.post("/ask", json={"root": str(root), "question": "anything"})
     assert response.status_code == 404
 
+
+
+# --- what the API may touch ---------------------------------------------------------------
+
+
+def test_a_folder_outside_the_allowed_list_is_refused_everywhere(client, tmp_path) -> None:
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "a.py").write_bytes(b"def f():\n    pass\n")
+    assert client.post("/index", json={"root": str(outside)}).status_code == 403
+    search = client.get("/search", params={"root": str(outside), "q": "f"})
+    assert search.status_code == 403 and "allowed list" in search.json()["detail"]
+    assert client.get("/callers", params={"root": str(outside), "name": "f"}).status_code == 403
+
+
+def test_the_allowed_folder_itself_and_its_subfolders_are_fine(client, root) -> None:
+    assert client.post("/index", json={"root": str(root)}).status_code == 200
+    sub = root / "sub"
+    sub.mkdir()
+    (sub / "a.py").write_bytes(b"def g():\n    pass\n")
+    assert client.post("/index", json={"root": str(sub)}).status_code == 200
+
+
+def test_a_symlink_pointing_out_of_the_allowed_folder_is_refused(client, root, tmp_path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.py").write_bytes(b"def secret():\n    pass\n")
+    link = root / "link"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("this system does not allow creating symlinks")
+    response = client.post("/index", json={"root": str(link)})
+    assert response.status_code == 403
+
+
+def test_an_empty_allowed_list_refuses_every_folder(client, root, monkeypatch) -> None:
+    monkeypatch.setenv("CODESENSE_API_ALLOWED_ROOTS", "[]")
+    assert client.post("/index", json={"root": str(root)}).status_code == 403
+
+
+def test_an_oversized_request_is_refused_before_it_is_read(client, root) -> None:
+    body = b'{"root": "' + b"x" * (70 * 1024) + b'"}'
+    response = client.post("/index", content=body, headers={"content-type": "application/json"})
+    assert response.status_code == 413 and "larger than" in response.json()["detail"]
+
+
+def test_a_normal_sized_request_is_not_affected_by_the_limit(client, root) -> None:
+    assert client.post("/index", json={"root": str(root)}).status_code == 200
