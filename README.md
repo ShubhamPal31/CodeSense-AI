@@ -208,3 +208,9 @@ python -m ruff check .
 ```
 
 The tests use fake embedding and language models, so they need neither Ollama nor an API key.
+
+## License
+
+[MIT](LICENSE). The dependencies are open source under permissive or file-level licenses (the
+licence scan is recorded in [ADR 0003](docs/adr/0003-retrieval-design.md)). The hosted-model and
+Ollama services you connect it to have their own terms.
