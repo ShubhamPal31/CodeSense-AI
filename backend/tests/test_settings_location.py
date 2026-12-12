@@ -73,3 +73,10 @@ def test_candidates_are_listed_once_and_weakest_first(tmp_path, monkeypatch) -> 
 def test_the_tests_never_see_the_real_backend_env_file() -> None:
     assert config.BACKEND_ENV_FILE != Path(config.BACKEND_DIR) / ".env"
     assert not config.BACKEND_ENV_FILE.exists()
+
+
+def test_tests_start_in_an_empty_folder_so_a_real_env_file_cannot_leak(tmp_path_factory) -> None:
+    here = Path.cwd()
+    assert not (here / ".env").exists()
+    assert here != BACKEND_DIR  # running pytest from backend/ must not make backend/.env visible
+    assert env_file_candidates() == [config.BACKEND_ENV_FILE, here / ".env"]
