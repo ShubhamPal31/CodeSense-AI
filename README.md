@@ -81,8 +81,20 @@ Open http://127.0.0.1:8000/docs for the interactive list of endpoints. They mirr
 commands: `POST /index`, `GET /search`, `POST /ask`, `GET /callers`, `GET /callees`,
 `GET /flow`, `GET /imports`, `GET /dependents` and `GET /impact`.
 
-Keep `--host 127.0.0.1`. The API has **no authentication** yet, so it must not be reachable
-from other machines.
+Keep `--host 127.0.0.1` unless you have set an API token (below). Without a token the API has
+no authentication, so it must not be reachable from other machines.
+
+**API token.** Set `CODESENSE_API_TOKEN` in `backend/.env` to require
+`Authorization: Bearer <token>` on every API call (the web page has a field for it). Make one with:
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+The page itself, `/health` and `/docs` stay public; every endpoint that reads or changes
+repository data needs the token. There is no TLS and no per-user accounts, so a token is a shared
+secret for you and people you trust, not protection on an open network. Put it behind HTTPS
+(for example a reverse proxy) before exposing it beyond your own machine.
 
 ### The web page
 
@@ -115,6 +127,7 @@ See `backend/.env.example` for the common ones.
 | `CODESENSE_LLM_BASE_URL` | Groq's endpoint | Any OpenAI-compatible endpoint, for example `http://localhost:11434/v1` |
 | `CODESENSE_LLM_MODEL` | a Groq model | Model name; check the provider's current free list |
 | `CODESENSE_API_ALLOWED_ROOTS` | `[]` | Folders the API may use |
+| `CODESENSE_API_TOKEN` | none | Shared secret the API requires, if set |
 
 ## Data and upgrades
 
@@ -149,7 +162,8 @@ rm -rf backend/data/codesense.db backend/data/chroma
   indexes, and `search` and `ask` fall back to keyword search.
 - **Single user, single machine.** SQLite and the local vector store are not designed for
   concurrent writers or several users.
-- **The API is for localhost only** and has no authentication.
+- **The API is for one trusted user.** Its only protection is an optional shared token and a
+  folder allowlist: no TLS, no accounts, no rate limiting. Keep it on localhost.
 
 ## Project layout
 

@@ -65,3 +65,8 @@ def test_real_env_files_are_git_ignored_but_the_example_is_not() -> None:
     assert git_ignored("backend/.env")
     assert git_ignored("backend/.env.local")
     assert not git_ignored("backend/.env.example")
+
+
+def test_the_answer_limit_leaves_room_for_a_reasoning_models_hidden_thinking() -> None:
+    # 800 tokens cut off real answers from gpt-oss-120b, whose reasoning counts against the limit
+    assert Settings().llm_max_answer_tokens >= 2000

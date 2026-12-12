@@ -29,9 +29,11 @@ async function api(path, { method = "GET", params, body } = {}) {
   for (const [key, value] of Object.entries(params || {})) {
     if (value !== "" && value !== null && value !== undefined) url.searchParams.set(key, value);
   }
-  const options = { method };
+  const options = { method, headers: {} };
+  const token = $("token").value.trim();
+  if (token) options.headers.authorization = "Bearer " + token;
   if (body !== undefined) {
-    options.headers = { "content-type": "application/json" };
+    options.headers["content-type"] = "application/json";
     options.body = JSON.stringify(body);
   }
   let response;
@@ -98,10 +100,54 @@ function rootValue() {
   if (!value) throw new ApiError(0, "Enter the folder of the repository first.");
   try {
     window.localStorage.setItem("codesense.root", value);
+    // the token is a secret: keep it only for this browser tab, and forget it when the tab closes
+    window.sessionStorage.setItem("codesense.token", $("token").value.trim());
   } catch (error) {
-    // storing the folder is a convenience only
+    // remembering the folder and token is a convenience only
   }
   return value;
+}
+
+// --- showing a model's answer ---------------------------------------------------------
+// Answers come with light Markdown (**bold**, `code`, "- " bullets). This builds page elements
+// for just those, from text, so nothing the model writes is ever interpreted as HTML.
+
+function inline(parent, text) {
+  for (const part of text.split(/(\*\*[^*]+\*\*|`[^`]+`)/)) {
+    if (!part) continue;
+    if (part.length > 4 && part.startsWith("**") && part.endsWith("**")) {
+      parent.appendChild(el("strong", "", part.slice(2, -2)));
+    } else if (part.length > 2 && part.startsWith("`") && part.endsWith("`")) {
+      parent.appendChild(el("code", "", part.slice(1, -1)));
+    } else {
+      parent.appendChild(document.createTextNode(part));
+    }
+  }
+}
+
+function formatted(text) {
+  const root = el("div", "answer-text");
+  let list = null;
+  for (const raw of text.split("\n")) {
+    const line = raw.trimEnd();
+    const bullet = /^\s*[-*]\s+(.*)$/.exec(line);
+    if (bullet) {
+      if (!list) {
+        list = el("ul", "answer-list");
+        root.appendChild(list);
+      }
+      const item = el("li");
+      inline(item, bullet[1]);
+      list.appendChild(item);
+      continue;
+    }
+    list = null;
+    if (!line.trim()) continue;
+    const paragraph = el("p");
+    inline(paragraph, line);
+    root.appendChild(paragraph);
+  }
+  return root;
 }
 
 // --- index ----------------------------------------------------------------------------
@@ -127,7 +173,7 @@ async function doAsk() {
     if (!question) throw new ApiError(0, "Type a question first.");
     const data = await api("/ask", { method: "POST", body: { root: rootValue(), question } });
     clear(target);
-    target.appendChild(el("div", "answer-text", data.text));
+    target.appendChild(formatted(data.text));
     if (data.citations.length) {
       target.appendChild(el("h3", "", "Sources cited"));
       const list = el("ul", "citations");
@@ -189,6 +235,8 @@ function start() {
   try {
     const saved = window.localStorage.getItem("codesense.root");
     if (saved) $("root").value = saved;
+    const token = window.sessionStorage.getItem("codesense.token");
+    if (token) $("token").value = token;
   } catch (error) {
     // no saved folder; nothing to do
   }

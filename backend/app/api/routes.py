@@ -4,14 +4,17 @@ Each endpoint names the repository by its `root` path, as the CLI does, checks i
 calls existing code and returns what it found. Reports come back as the same plain text the
 CLI prints, next to structured fields, so the two stay in step.
 
-There is no authentication yet. Run it on localhost only; that is step 2 of Phase 7.
+Authentication is an optional shared token (CODESENSE_API_TOKEN). Without one, run it on
+localhost only.
 """
 
+import hmac
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -45,7 +48,34 @@ MAX_RESULTS = 50
 MAX_DEPTH = 10
 MAX_CANDIDATES = 10
 
-router = APIRouter()
+_bearer = HTTPBearer(auto_error=False, description="The value of CODESENSE_API_TOKEN, if one is set")
+
+
+def require_token(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> None:
+    """If CODESENSE_API_TOKEN is set, refuse any call that does not carry it.
+
+    The comparison takes the same time whatever part of the token matches, and the token is
+    never written to a log or a response. With no token configured the API is open, which is
+    only acceptable on localhost.
+    """
+    secret = settings.api_token.get_secret_value() if settings.api_token else ""
+    if not secret:
+        return
+    supplied = credentials.credentials if credentials else ""
+    if not hmac.compare_digest(supplied.encode(), secret.encode()):
+        raise HTTPException(
+            status_code=401,
+            detail="A valid API token is required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+# The page and /health live outside this router, so they stay public; every endpoint that reads
+# or changes repository data is inside it.
+router = APIRouter(dependencies=[Depends(require_token)])
 
 
 def get_session() -> Iterator[Session]:

@@ -42,7 +42,9 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = 60.0
     llm_max_retries: int = 3  # extra attempts after rate limits (429), 5xx and timeouts
     llm_temperature: float = 0.1  # low: we want faithful answers, not creative ones
-    llm_max_answer_tokens: int = 800
+    # Reasoning models (such as gpt-oss) count their hidden thinking against this limit too, so it
+    # must leave room for both: 800 cut real answers short. Lower it only for non-reasoning models.
+    llm_max_answer_tokens: int = 2500
     # How much retrieved code goes into one prompt. Free tiers limit tokens per minute, and a
     # smaller prompt is also faster and more focused. About 4 characters make a token.
     qa_max_context_chars: int = 12000
@@ -51,6 +53,9 @@ class Settings(BaseSettings):
     # ["/Users/you/Desktop/CodeSense-AI"]. Empty means the API refuses every folder. It is read as
     # text and checked only when the API is used, so a bad value never stops the command line.
     api_allowed_roots: str = ""
+    # Optional shared secret for the HTTP API. When set, every API call must send it as
+    # "Authorization: Bearer <token>". Empty or unset means no check (localhost use only).
+    api_token: SecretStr | None = None
 
     def allowed_roots(self) -> list[Path]:
         raw = self.api_allowed_roots.strip()

@@ -313,3 +313,73 @@ def test_the_new_endpoints_limit_depth_and_respect_the_allowed_folders(client, r
     for path in ("/callees", "/flow", "/imports", "/dependents"):
         refused = client.get(path, params={"root": str(outside), "name": "f"})
         assert refused.status_code == 403, path
+
+
+# --- the optional API token ---------------------------------------------------------------
+
+TOKEN = "t0ken-for-tests-1234567890"
+
+
+def every_endpoint(root):
+    folder = str(root)
+    return [
+        ("post", "/index", {"json": {"root": folder}}),
+        ("post", "/ask", {"json": {"root": folder, "question": "What checks the token?"}}),
+        ("get", "/search", {"params": {"root": folder, "q": "token"}}),
+        ("get", "/callers", {"params": {"root": folder, "name": "handle"}}),
+        ("get", "/callees", {"params": {"root": folder, "name": "handle"}}),
+        ("get", "/flow", {"params": {"root": folder, "name": "handle"}}),
+        ("get", "/imports", {"params": {"root": folder, "name": "shop/api.py"}}),
+        ("get", "/dependents", {"params": {"root": folder, "name": "shop/auth.py"}}),
+        ("get", "/impact", {"params": {"root": folder, "name": "handle"}}),
+    ]
+
+
+def test_with_a_token_set_every_endpoint_refuses_calls_without_it(client, root, monkeypatch) -> None:
+    monkeypatch.setenv("CODESENSE_API_TOKEN", TOKEN)
+    for method, path, kwargs in every_endpoint(root):
+        response = getattr(client, method)(path, **kwargs)
+        assert response.status_code == 401, path
+        assert response.headers["www-authenticate"] == "Bearer"
+        assert TOKEN not in response.text
+
+
+@pytest.mark.parametrize(
+    "header",
+    ["Bearer wrong-token", "Bearer ", "Basic dXNlcjpwYXNz", TOKEN, "Bearer " + TOKEN + "x", "Bearer " + TOKEN[:-1]],
+)
+def test_a_wrong_or_malformed_token_is_refused(client, root, monkeypatch, header) -> None:
+    monkeypatch.setenv("CODESENSE_API_TOKEN", TOKEN)
+    response = client.get(
+        "/search", params={"root": str(root), "q": "token"}, headers={"Authorization": header}
+    )
+    assert response.status_code == 401 and TOKEN not in response.text
+
+
+def test_the_right_token_lets_calls_through(client, root, monkeypatch) -> None:
+    monkeypatch.setenv("CODESENSE_API_TOKEN", TOKEN)
+    auth = {"Authorization": f"Bearer {TOKEN}"}
+    assert client.post("/index", json={"root": str(root)}, headers=auth).status_code == 200
+    found = client.get("/search", params={"root": str(root), "q": "verify_token"}, headers=auth)
+    assert found.status_code == 200 and found.json()["results"]
+    assert TOKEN not in found.text
+
+
+def test_the_page_health_and_docs_stay_public_even_with_a_token(client, monkeypatch) -> None:
+    monkeypatch.setenv("CODESENSE_API_TOKEN", TOKEN)
+    for path in ("/", "/health", "/static/app.js", "/static/style.css", "/docs"):
+        assert client.get(path).status_code == 200, path
+
+
+def test_no_token_or_an_empty_one_means_the_api_is_open(client, root, monkeypatch) -> None:
+    assert client.post("/index", json={"root": str(root)}).status_code == 200  # none configured
+    monkeypatch.setenv("CODESENSE_API_TOKEN", "")
+    assert client.get("/search", params={"root": str(root), "q": "token"}).status_code == 200
+
+
+def test_the_token_is_not_printed_in_the_settings(monkeypatch) -> None:
+    from app.config import Settings
+
+    monkeypatch.setenv("CODESENSE_API_TOKEN", TOKEN)
+    settings = Settings()
+    assert TOKEN not in repr(settings) and TOKEN not in str(settings) and TOKEN not in settings.model_dump_json()

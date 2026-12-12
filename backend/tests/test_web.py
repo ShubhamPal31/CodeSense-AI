@@ -77,3 +77,18 @@ def test_the_endpoints_the_page_calls_exist(client) -> None:
     chosen = {"/" + value for value in re.findall(r'<option value="([a-z]+)"', page)}  # picked in the menu
     assert chosen == {"/callers", "/callees", "/flow", "/imports", "/dependents", "/impact"}
     assert (direct | chosen) <= routes
+
+
+def test_the_page_has_a_password_field_for_the_token_kept_only_per_tab() -> None:
+    page = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    script = (WEB_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    assert re.search(r'<input id="token" type="password"', page)
+    assert 'sessionStorage.setItem("codesense.token"' in script
+    assert 'localStorage.setItem("codesense.token"' not in script  # a secret is not kept across visits
+    assert "authorization" in script and '"Bearer "' in script
+
+
+def test_the_script_formats_answers_from_elements_not_markup() -> None:
+    script = (WEB_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    assert "function formatted(" in script and 'el("strong"' in script and 'el("code"' in script
+    assert "formatted(data.text)" in script  # answers go through it, as text
