@@ -138,6 +138,22 @@ after a change to the database layout, delete the old data and index again:
 rm -rf backend/data/codesense.db backend/data/chroma
 ```
 
+## How well does it work?
+
+Measured, not guessed. The numbers come from golden question sets in [`eval/`](eval/) that the
+`eval` and `eval-graph` commands score.
+
+| What | Result |
+|---|---|
+| Finding the right code for a plain-English question (28 questions about this project) | hybrid search finds it in the top 5 for 71% of questions; keyword search alone, 55% (details in [ADR 0003](docs/adr/0003-retrieval-design.md)) |
+| Exact "who calls / what imports / what would break" answers (16 questions, ground truth from plain text search) | 16 of 16 exactly right, with no false alarms on ordinary questions |
+| A project it was never tuned on (Flask) | all 7 callers of `url_for` in its examples found, none invented; one method call missed (a known limit) |
+| Automated tests | over 700, using fake models so they need neither Ollama nor an API key |
+
+Two honest caveats: the question sets are small and some fixes were chosen by looking at them, so
+accuracy on other code is likely lower; and a checked citation proves the answer points at real
+code that was shown to the model, not that the code supports the claim.
+
 ## Known limits
 
 - **Python is analysed in depth.** Functions, classes, calls, imports and inheritance are

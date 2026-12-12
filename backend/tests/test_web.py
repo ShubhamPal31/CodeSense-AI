@@ -70,13 +70,15 @@ def test_every_element_the_script_looks_up_exists_in_the_page() -> None:
 def test_the_endpoints_the_page_calls_exist(client) -> None:
     page = (WEB_DIR / "index.html").read_text(encoding="utf-8")
     script = (WEB_DIR / "static" / "app.js").read_text(encoding="utf-8")
-    routes = {route.path for route in client.app.routes}
+    # the API's own description of itself: stable, unlike reaching into the app's route objects
+    routes = set(client.get("/openapi.json").json()["paths"])
 
     direct = set(re.findall(r'api\("(/[a-z]+)"', script))  # called by name in the script
-    assert direct == {"/index", "/ask", "/search"}
+    assert direct == {"/index", "/ask", "/search"}, direct
     chosen = {"/" + value for value in re.findall(r'<option value="([a-z]+)"', page)}  # picked in the menu
-    assert chosen == {"/callers", "/callees", "/flow", "/imports", "/dependents", "/impact"}
-    assert (direct | chosen) <= routes
+    assert chosen == {"/callers", "/callees", "/flow", "/imports", "/dependents", "/impact"}, chosen
+    missing = (direct | chosen) - routes
+    assert not missing, f"the page calls endpoints the API does not have: {missing}; it has {routes}"
 
 
 def test_the_page_has_a_password_field_for_the_token_kept_only_per_tab() -> None:
