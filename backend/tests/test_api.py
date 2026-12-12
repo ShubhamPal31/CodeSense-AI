@@ -18,6 +18,7 @@ FILES = {
         "def handle(req):\n    verify_token(req.token)\n"
     ),
     "tests/test_auth.py": "from shop.auth import verify_token\n\ndef test_it():\n    verify_token('t')\n",
+    "shop/cart.py": "import os\n\ndef cwd():\n    return os.getcwd()\n",
     "one/util.py": "def helper():\n    pass\n",
     "two/util.py": "def helper():\n    pass\n",
 }
@@ -245,3 +246,70 @@ def test_a_malformed_allowed_list_is_a_503_and_does_not_stop_the_app(client, roo
     response = client.post("/index", json={"root": str(root)})
     assert response.status_code == 503 and "JSON list" in response.json()["detail"]
     assert client.get("/health").json() == {"status": "ok"}  # the rest of the app still answers
+
+
+# --- callees, flow, imports, dependents ---------------------------------------------------
+
+
+def test_callees_returns_what_a_function_calls(client, root) -> None:
+    index(client, root)
+    body = client.get("/callees", params={"root": str(root), "name": "handle"}).json()
+    assert body["target"] == "shop.api.handle"
+    assert "Calls made by shop.api.handle" in body["report"]
+    assert "shop.auth.verify_token" in body["report"] and "decode_token" not in body["report"]
+
+
+def test_flow_follows_the_calls_three_levels_by_default(client, root) -> None:
+    index(client, root)
+    body = client.get("/flow", params={"root": str(root), "name": "handle"}).json()
+    assert "shop.auth.decode_token" in body["report"]  # handle -> verify_token -> decode_token
+    shallow = client.get("/flow", params={"root": str(root), "name": "handle", "depth": 1}).json()
+    assert "decode_token" not in shallow["report"]
+
+
+def test_imports_lists_a_files_project_imports_and_optionally_the_external_ones(client, root) -> None:
+    index(client, root)
+    api = client.get("/imports", params={"root": str(root), "name": "shop/api.py"}).json()
+    assert api["target"] == "shop/api.py" and "shop/auth.py" in api["report"]
+    plain = client.get("/imports", params={"root": str(root), "name": "shop/cart.py"}).json()
+    assert "External modules" not in plain["report"]
+    with_external = client.get(
+        "/imports", params={"root": str(root), "name": "shop/cart.py", "external": "true"}
+    ).json()
+    assert "External modules (not in the repository):" in with_external["report"]
+    assert "os  (line 1)" in with_external["report"]
+
+
+def test_dependents_lists_the_files_that_import_a_file(client, root) -> None:
+    index(client, root)
+    body = client.get("/dependents", params={"root": str(root), "name": "shop/auth.py"}).json()
+    assert body["target"] == "shop/auth.py"
+    assert "shop/api.py" in body["report"] and "tests/test_auth.py" in body["report"]
+    no_tests = client.get(
+        "/dependents", params={"root": str(root), "name": "shop/auth.py", "include_tests": "false"}
+    ).json()
+    assert "tests/test_auth.py" not in no_tests["report"]
+
+
+def test_the_new_endpoints_report_unknown_and_ambiguous_names(client, root) -> None:
+    index(client, root)
+    for path in ("/callees", "/flow"):
+        missing = client.get(path, params={"root": str(root), "name": "nope_nothing"})
+        assert missing.status_code == 404, path
+    for path in ("/imports", "/dependents"):
+        assert client.get(path, params={"root": str(root), "name": "nope.py"}).status_code == 404, path
+        ambiguous = client.get(path, params={"root": str(root), "name": "util.py"})
+        assert ambiguous.status_code == 409, path
+        assert set(ambiguous.json()["detail"]["candidates"]) == {"one/util.py", "two/util.py"}
+
+
+def test_the_new_endpoints_limit_depth_and_respect_the_allowed_folders(client, root, tmp_path) -> None:
+    index(client, root)
+    for path in ("/callees", "/flow", "/imports", "/dependents"):
+        too_deep = client.get(path, params={"root": str(root), "name": "handle", "depth": 99})
+        assert too_deep.status_code == 422, path
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    for path in ("/callees", "/flow", "/imports", "/dependents"):
+        refused = client.get(path, params={"root": str(outside), "name": "f"})
+        assert refused.status_code == 403, path

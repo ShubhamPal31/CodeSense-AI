@@ -15,12 +15,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.analysis.dependencies import FileRef
+from app.analysis.dependencies import FileRef, find_files, imports_of, trace_files
 from app.analysis.graph import SymbolRef, find_symbols, trace
 from app.analysis.impact import file_impact, find_targets, symbol_impact
 from app.analysis.impact_render import render_impact
 from app.analysis.queries import count_chunks, find_repository
-from app.analysis.render import render_call_trace
+from app.analysis.render import render_call_trace, render_file_trace
 from app.cli import _open_vectors
 from app.config import Settings, get_settings
 from app.core.paths import PathSecurityError, resolve_repo_root
@@ -128,6 +128,16 @@ def _one_target(session: Session, repo_id: int, name: str) -> SymbolRef | FileRe
             for t in found[:MAX_CANDIDATES]
         ]
         raise _ambiguous(f"'{name}' is ambiguous; use a longer name or path", lines)
+    return found[0]
+
+
+def _one_file(session: Session, repo_id: int, name: str) -> FileRef:
+    found = find_files(session, repo_id, name, limit=MAX_CANDIDATES + 1)
+    if not found:
+        raise HTTPException(status_code=404, detail=f"No file matching '{name}'")
+    if len(found) > 1:
+        lines = [f.path for f in found[:MAX_CANDIDATES]]
+        raise _ambiguous(f"'{name}' is ambiguous; use a longer path", lines)
     return found[0]
 
 
@@ -256,6 +266,28 @@ def ask_route(body: AskRequest, session: SessionDep, settings: SettingsDep) -> d
     }
 
 
+def _call_report(
+    session: Session,
+    root: str,
+    name: str,
+    direction: Literal["callers", "callees"],
+    depth: int,
+    min_confidence: str,
+    include_tests: bool,
+) -> dict[str, Any]:
+    repo = _indexed_repo(session, root)
+    symbol = _one_symbol(session, repo.id, name)
+    result = trace(
+        session, repo.id, symbol, direction, depth=depth,
+        min_confidence=min_confidence, include_tests=include_tests,
+    )  # fmt: skip
+    return {
+        "target": symbol.qualified_name,
+        "location": symbol.location,
+        "report": render_call_trace(result, min_confidence=min_confidence),
+    }
+
+
 @router.get("/callers")
 def callers_route(
     session: SessionDep,
@@ -266,17 +298,84 @@ def callers_route(
     include_tests: bool = True,
 ) -> dict[str, Any]:
     """Who calls a function, method or class. Same report as `callers`."""
+    return _call_report(session, root, name, "callers", depth, min_confidence, include_tests)
+
+
+@router.get("/callees")
+def callees_route(
+    session: SessionDep,
+    root: RootQuery,
+    name: NameQuery,
+    depth: DepthQuery = 1,
+    min_confidence: Confidence = "medium",
+    include_tests: bool = True,
+) -> dict[str, Any]:
+    """What a function calls. Same report as `callees`."""
+    return _call_report(session, root, name, "callees", depth, min_confidence, include_tests)
+
+
+@router.get("/flow")
+def flow_route(
+    session: SessionDep,
+    root: RootQuery,
+    name: NameQuery,
+    depth: DepthQuery = 3,
+    min_confidence: Confidence = "medium",
+    include_tests: bool = True,
+) -> dict[str, Any]:
+    """The call tree below a function: callees, three levels by default. Same as `flow`."""
+    return _call_report(session, root, name, "callees", depth, min_confidence, include_tests)
+
+
+def _file_report(
+    session: Session,
+    root: str,
+    name: str,
+    direction: Literal["imports", "imported_by"],
+    depth: int,
+    include_tests: bool,
+    external: bool = False,
+) -> dict[str, Any]:
     repo = _indexed_repo(session, root)
-    symbol = _one_symbol(session, repo.id, name)
-    result = trace(
-        session, repo.id, symbol, "callers", depth=depth,
-        min_confidence=min_confidence, include_tests=include_tests,
-    )  # fmt: skip
-    return {
-        "target": symbol.qualified_name,
-        "location": symbol.location,
-        "report": render_call_trace(result, min_confidence=min_confidence),
-    }
+    file = _one_file(session, repo.id, name)
+    result = trace_files(
+        session, repo.id, file, direction, depth=depth, include_tests=include_tests
+    )
+    outside = None
+    if external:
+        outside = list(
+            dict.fromkeys(  # one entry per module and line, not per imported name
+                (e.module, e.line)
+                for e in imports_of(session, repo.id, file.id, "imports", include_external=True)
+                if e.imported is None
+            )
+        )
+    return {"target": file.path, "report": render_file_trace(result, outside)}
+
+
+@router.get("/imports")
+def imports_route(
+    session: SessionDep,
+    root: RootQuery,
+    name: NameQuery,
+    depth: DepthQuery = 1,
+    include_tests: bool = True,
+    external: bool = False,
+) -> dict[str, Any]:
+    """What a file imports; `external=true` also lists standard-library and third-party imports."""
+    return _file_report(session, root, name, "imports", depth, include_tests, external)
+
+
+@router.get("/dependents")
+def dependents_route(
+    session: SessionDep,
+    root: RootQuery,
+    name: NameQuery,
+    depth: DepthQuery = 2,
+    include_tests: bool = True,
+) -> dict[str, Any]:
+    """Which files import a file, directly or through others. Same as `dependents`."""
+    return _file_report(session, root, name, "imported_by", depth, include_tests)
 
 
 @router.get("/impact")

@@ -78,7 +78,8 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
 Open http://127.0.0.1:8000/docs for the interactive list of endpoints. They mirror the
-commands: `POST /index`, `GET /search`, `POST /ask`, `GET /callers`, `GET /impact`.
+commands: `POST /index`, `GET /search`, `POST /ask`, `GET /callers`, `GET /callees`,
+`GET /flow`, `GET /imports`, `GET /dependents` and `GET /impact`.
 
 Keep `--host 127.0.0.1`. The API has **no authentication** yet, so it must not be reachable
 from other machines.
