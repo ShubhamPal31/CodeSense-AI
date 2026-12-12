@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CodeSense AI</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <h1>CodeSense AI</h1>
+    <p class="muted">Ask questions about a codebase and get answers with file and line citations.</p>
+  </header>
+
+  <main>
+    <section aria-labelledby="repo-title">
+      <h2 id="repo-title">Repository</h2>
+      <label for="root">Folder (must be on the API's allowed list)</label>
+      <input id="root" type="text" autocomplete="off" spellcheck="false" placeholder="/Users/you/Desktop/CodeSense-AI/backend">
+      <div class="row">
+        <button id="index-button" type="button">Index this folder</button>
+        <label class="inline"><input id="embed" type="checkbox"> also embed (needs Ollama)</label>
+      </div>
+      <div id="index-status" class="status" role="status" aria-live="polite"></div>
+    </section>
+
+    <section aria-labelledby="ask-title">
+      <h2 id="ask-title">Ask</h2>
+      <label for="question">Question</label>
+      <textarea id="question" rows="3" maxlength="2000" placeholder="What would break if I change resolve_within?"></textarea>
+      <div class="row">
+        <button id="ask-button" type="button">Ask</button>
+        <span class="muted small">Ctrl+Enter also asks. The code it needs is sent to the hosted model.</span>
+      </div>
+      <div id="answer" class="result" role="status" aria-live="polite"></div>
+    </section>
+
+    <section aria-labelledby="search-title">
+      <h2 id="search-title">Search</h2>
+      <label for="query">Words or a question</label>
+      <input id="query" type="text" autocomplete="off" maxlength="2000" placeholder="how are session cookies signed">
+      <div class="row"><button id="search-button" type="button">Search</button></div>
+      <div id="search-results" class="result" role="status" aria-live="polite"></div>
+    </section>
+
+    <section aria-labelledby="graph-title">
+      <h2 id="graph-title">Explore the code graph</h2>
+      <div class="grid">
+        <div>
+          <label for="kind">What</label>
+          <select id="kind">
+            <option value="callers">Who calls it (callers)</option>
+            <option value="callees">What it calls (callees)</option>
+            <option value="flow">Call tree below it (flow)</option>
+            <option value="imports">What a file imports (imports)</option>
+            <option value="dependents">Which files import it (dependents)</option>
+            <option value="impact">What a change reaches (impact)</option>
+          </select>
+        </div>
+        <div>
+          <label for="name">Function, class or file</label>
+          <input id="name" type="text" autocomplete="off" spellcheck="false" placeholder="resolve_within or app/core/paths.py">
+        </div>
+        <div>
+          <label for="depth">Depth (optional)</label>
+          <input id="depth" type="number" min="1" max="10" placeholder="default">
+        </div>
+      </div>
+      <div class="row"><button id="graph-button" type="button">Show</button></div>
+      <div id="graph-result" class="result" role="status" aria-live="polite"></div>
+    </section>
+  </main>
+
+  <footer class="muted small">
+    Citations are checked to point at real code that was sent to the model, not that the code
+    supports the claim. Read the cited code before relying on an answer. Graph answers cannot see
+    calls made dynamically.
+  </footer>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

@@ -28,6 +28,9 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 include = ["app*"]
 
+[tool.setuptools.package-data]
+app = ["web/*.html", "web/static/*"]  # the web page: not Python, but part of the app
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 filterwarnings = ["error::sqlalchemy.exc.SAWarning"]  # surface ORM/cascade mistakes as failures

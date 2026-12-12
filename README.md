@@ -84,6 +84,14 @@ commands: `POST /index`, `GET /search`, `POST /ask`, `GET /callers`, `GET /calle
 Keep `--host 127.0.0.1`. The API has **no authentication** yet, so it must not be reachable
 from other machines.
 
+### The web page
+
+With the server running, open http://127.0.0.1:8000/ for a simple page: index a folder, ask
+questions, search, and look up callers, callees, imports, dependents and impact. It is a single
+HTML page with plain JavaScript (no Node or build step) that calls the API above. Text from the
+repository or the model is always shown as plain text, never as HTML, and the page sends a strict
+Content-Security-Policy so only its own script runs.
+
 The API only works with folders on an allowlist. Set it in `backend/.env`:
 
 ```

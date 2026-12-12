@@ -1,7 +1,9 @@
 import logging
+from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.api.routes import router
 from app.config import get_settings
@@ -10,6 +12,15 @@ from app.core.logging import setup_logging
 logger = logging.getLogger(__name__)
 
 MAX_BODY_BYTES = 64 * 1024  # no request the API needs is anywhere near this
+
+WEB_DIR = Path(__file__).resolve().parent / "web"
+# The page loads only its own script and styles: no inline script, nothing from other sites. So
+# even if untrusted text (code, an answer) reached the page as markup, it could not run.
+PAGE_HEADERS = {
+    "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
 
 
 def create_app() -> FastAPI:
@@ -34,6 +45,11 @@ def create_app() -> FastAPI:
             )
         return await call_next(request)
 
+    @app.get("/", include_in_schema=False)
+    def home() -> FileResponse:
+        return FileResponse(WEB_DIR / "index.html", headers=PAGE_HEADERS)
+
+    app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
     app.include_router(router)
     logger.info("CodeSense AI app created")
     return app
