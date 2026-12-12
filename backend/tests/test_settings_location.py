@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-import app.config as config
+from app import config
 from app.config import BACKEND_DIR, Settings, env_file_candidates, get_settings
 
 
