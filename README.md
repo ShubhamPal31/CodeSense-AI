@@ -7,6 +7,30 @@ file?" or "what would break if I change it?" and get exact answers from the code
 No paid services. Embeddings run locally through Ollama. Answers use a free-tier hosted model
 (Groq by default). Decisions are recorded in [`docs/adr/`](docs/adr/).
 
+## What it looks like
+
+Shown on [Flask](https://github.com/pallets/flask), a project the tool was never tuned on.
+
+**1. Index a folder.** Scanning, structure analysis, chunking and local embeddings.
+
+![Indexing a folder](docs/images/indexed.png)
+
+**2. Search by meaning and by words.** Each result says which searches found it.
+
+![Hybrid search](docs/images/search.png)
+
+**3. Ask a question.** The answer cites the code it came from, with file and line.
+
+![A question with citations](docs/images/ask.png)
+
+**4. Who calls this?** Exact callers from the call graph, each with its location.
+
+![Callers of url_for](docs/images/callers.png)
+
+**5. What would a change reach?** Affected files, how far away, and the tests to run.
+
+![Impact of changing helpers.py](docs/images/impact.png)
+
 ## Setup
 
 The database (`backend/data/`) and the settings file (`backend/.env`) are always found in the

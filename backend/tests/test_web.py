@@ -94,3 +94,16 @@ def test_the_script_formats_answers_from_elements_not_markup() -> None:
     script = (WEB_DIR / "static" / "app.js").read_text(encoding="utf-8")
     assert "function formatted(" in script and 'el("strong"' in script and 'el("code"' in script
     assert "formatted(data.text)" in script  # answers go through it, as text
+
+
+def test_the_graph_lookup_can_leave_out_test_files_and_does_so_by_default() -> None:
+    page = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    script = (WEB_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    assert re.search(r'<input id="no-tests" type="checkbox" checked>', page)
+    assert 'params.include_tests = "false"' in script
+
+
+def test_password_fields_are_styled_like_the_other_inputs() -> None:
+    css = (WEB_DIR / "static" / "style.css").read_text(encoding="utf-8")
+    assert 'input[type="password"]' in css
+    assert re.search(r"pre\.report\s*\{[^}]*pre-wrap", css)  # reports wrap instead of scrolling sideways

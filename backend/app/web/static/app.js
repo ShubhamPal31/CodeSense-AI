@@ -220,7 +220,9 @@ async function doGraph() {
     const name = $("name").value.trim();
     if (!name) throw new ApiError(0, "Enter a function, class or file name.");
     const kind = $("kind").value;
-    const data = await api("/" + kind, { params: { root: rootValue(), name, depth: $("depth").value } });
+    const params = { root: rootValue(), name, depth: $("depth").value };
+    if ($("no-tests").checked) params.include_tests = "false";  // the API ignores it where it has no meaning
+    const data = await api("/" + kind, { params });
     clear(target);
     target.appendChild(el("pre", "report", data.report));
     if (data.tests_to_run && data.tests_to_run.length) {
