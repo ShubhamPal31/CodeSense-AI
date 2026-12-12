@@ -191,3 +191,37 @@ def test_ambiguous_suffix_is_unresolved() -> None:
 def test_package_preferred_over_module_with_same_name() -> None:
     paths = ["pkg.py", "pkg/__init__.py", "main.py"]
     assert resolve("main.py", "pkg", None, 0, paths) == "pkg/__init__.py"
+
+
+# --- relative imports in a src layout (module names drop the leading src/) ----------------
+
+SRC_PATHS = [
+    "src/shop/__init__.py",
+    "src/shop/cart.py",
+    "src/shop/utils.py",
+    "src/shop/auth/__init__.py",
+    "src/shop/auth/login.py",
+    "src/top.py",
+    "src/other.py",
+]
+
+
+def test_relative_imports_work_inside_a_src_layout() -> None:
+    assert resolve("src/shop/cart.py", "utils", "slug", 1, SRC_PATHS) == "src/shop/utils.py"
+    assert resolve("src/shop/auth/login.py", "cart", "Cart", 2, SRC_PATHS) == "src/shop/cart.py"
+    assert resolve("src/shop/cart.py", "", "auth", 1, SRC_PATHS) == "src/shop/auth/__init__.py"
+
+
+def test_a_package_init_can_import_its_own_modules_relatively() -> None:
+    """The Flask case: `from .helpers import url_for` written in src/flask/__init__.py."""
+    assert resolve("src/shop/__init__.py", "cart", "Cart", 1, SRC_PATHS) == "src/shop/cart.py"
+    assert resolve("src/shop/__init__.py", "", "cart", 1, SRC_PATHS) == "src/shop/cart.py"
+
+
+def test_a_module_directly_in_src_resolves_its_siblings() -> None:
+    assert resolve("src/top.py", "other", "f", 1, SRC_PATHS) == "src/other.py"
+
+
+def test_a_relative_import_cannot_climb_out_of_the_src_root() -> None:
+    assert resolve("src/shop/cart.py", "x", "y", 3, SRC_PATHS) is None
+    assert resolve("src/top.py", "x", "y", 2, SRC_PATHS) is None

@@ -70,6 +70,20 @@ def extract_imports(tree: Tree, source: bytes) -> list[ExtractedImport]:
     return out
 
 
+def _package_parts(importer_path: str) -> list[str]:
+    """The package a file sits in, as path parts, named the way module names are.
+
+    Module names drop a leading `src/` folder (see `module_name_from_path`), so a relative
+    import written in `src/flask/__init__.py` must start from `flask`, not `src.flask`, or it
+    would look up names that do not exist. A file `src/__init__.py` is the package `src` itself.
+    """
+    path = PurePosixPath(importer_path)
+    parts = list(path.parent.parts)
+    if parts and parts[0] == "src" and (len(parts) > 1 or path.name != "__init__.py"):
+        parts = parts[1:]
+    return parts
+
+
 class ModuleIndex:
     """Maps dotted module names to the repository files that define them."""
 
@@ -142,7 +156,7 @@ class ModuleIndex:
 
         base = ""
         if level:
-            package = list(PurePosixPath(importer_path).parent.parts)
+            package = _package_parts(importer_path)
             if level - 1 > len(package):
                 return None, False  # climbs above the repository root
             base = ".".join(package[: len(package) - (level - 1)])
