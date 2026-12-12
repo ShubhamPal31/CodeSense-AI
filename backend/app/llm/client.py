@@ -17,13 +17,12 @@ import logging
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Protocol, Self
 from urllib.parse import urlparse
 
 import httpx
 
-from app.config import Settings
+from app.config import Settings, env_file_candidates
 
 logger = logging.getLogger(__name__)
 
@@ -289,12 +288,12 @@ def create_llm_client(settings: Settings) -> OpenAICompatibleClient:
     key = settings.llm_api_key.get_secret_value() if settings.llm_api_key else None
     host = urlparse(settings.llm_base_url).hostname or ""
     if not key and host not in _LOCAL_HOSTS:
-        env_file = Path.cwd() / ".env"  # pydantic-settings reads .env from the folder you run in
-        where = "found" if env_file.is_file() else "not found"
+        looked = ", ".join(
+            f"{path} ({'found' if path.is_file() else 'not found'})" for path in env_file_candidates()
+        )
         raise LLMConfigError(
-            f"No API key for {host}. Set CODESENSE_LLM_API_KEY, after the = sign, in a file named "
-            f".env in the folder you run the command from. Looked for {env_file} ({where}). "
-            "Run commands from the backend/ folder; see backend/.env.example."
+            f"No API key for {host}. Put CODESENSE_LLM_API_KEY=<your key> in backend/.env "
+            f"(see backend/.env.example), with the key after the = sign. Looked in: {looked}."
         )
     return OpenAICompatibleClient(
         settings.llm_base_url,

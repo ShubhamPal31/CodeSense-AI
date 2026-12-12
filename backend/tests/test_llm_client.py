@@ -311,14 +311,15 @@ def test_settings_flow_into_the_client() -> None:
     client.close()
 
 
-def test_the_missing_key_error_names_the_env_file_it_looked_for(tmp_path, monkeypatch) -> None:
-    """The mistake this guards against: running from the repo root, so backend/.env is never read."""
+def test_the_missing_key_error_lists_every_env_file_it_looked_in(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     with pytest.raises(LLMConfigError) as info:
         create_llm_client(Settings())
     message = str(info.value)
-    assert str(tmp_path / ".env") in message and "(not found)" in message
-    assert "backend/ folder" in message
+    assert str(tmp_path / ".env") in message  # the folder you ran from
+    assert "absent.env" in message  # backend/.env (a stand-in path in tests)
+    assert message.count("(not found)") == 2
+    assert "backend/.env" in message
 
 
 def test_the_error_says_found_when_the_env_file_exists_but_has_no_key(tmp_path, monkeypatch) -> None:

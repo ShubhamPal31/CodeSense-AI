@@ -9,7 +9,10 @@ No paid services. Embeddings run locally through Ollama. Answers use a free-tier
 
 ## Setup
 
-Run everything from the `backend/` folder. The app reads `.env` from the folder you run it in.
+The database (`backend/data/`) and the settings file (`backend/.env`) are always found in the
+`backend/` folder, whichever folder you run a command from. A `.env` in the folder you run from
+overrides `backend/.env`, and environment variables override both. The commands below assume you
+are in `backend/`.
 
 ### macOS
 

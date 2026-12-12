@@ -9,11 +9,19 @@ from pathlib import Path
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# The folder that holds pyproject.toml. The database and the main .env file are kept here, so
+# every command behaves the same whichever folder it is run from. (If the code is installed
+# as a plain package there is no such folder, and both fall back to the current folder.)
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+_PINNED = (BACKEND_DIR / "pyproject.toml").is_file()
+BACKEND_ENV_FILE = BACKEND_DIR / ".env"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="CODESENSE_", env_file=".env", extra="ignore")
 
-    data_dir: Path = Path("data")  # SQLite DB, Chroma store, cloned repos
+    # SQLite DB and Chroma store. Relative to backend/, not to where you run the command.
+    data_dir: Path = BACKEND_DIR / "data" if _PINNED else Path("data")
     log_level: str = "INFO"
     ollama_base_url: str = "http://localhost:11434"
     embedding_model: str = "nomic-embed-text"
@@ -59,5 +67,11 @@ class Settings(BaseSettings):
         return [Path(i) for i in items]
 
 
+def env_file_candidates() -> list[Path]:
+    """The .env files read for settings, weakest first: backend/.env, then a .env in the folder
+    you run from (so a local override still works). Environment variables beat both."""
+    return list(dict.fromkeys([BACKEND_ENV_FILE, Path.cwd() / ".env"]))
+
+
 def get_settings() -> Settings:
-    return Settings()
+    return Settings(_env_file=tuple(env_file_candidates()))
